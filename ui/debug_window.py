@@ -1,0 +1,456 @@
+# ui/debug_window.py
+import tkinter as tk
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import numpy as np
+from typing import List, Dict, Any, Optional
+
+
+class DebugWindow:
+    """调试窗口类 - 修复版，正确显示边界检测信息"""
+
+    def __init__(self, parent_window: tk.Tk):
+        self.parent = parent_window
+        self.window: Optional[tk.Toplevel] = None
+        self.canvas: Optional[FigureCanvasTkAgg] = None
+        self.figure: Optional[Figure] = None
+        self.is_visible = False
+
+    def create_window(self) -> None:
+        """创建调试窗口"""
+        if self.window is not None:
+            return
+
+        self.window = tk.Toplevel(self.parent)
+        self.window.title("波形分析调试窗口 - 边界检测增强版")
+        self.window.geometry("1200x800")
+
+        # 创建Figure和Canvas
+        self.figure = Figure(figsize=(12, 8), dpi=100)
+        self.canvas = FigureCanvasTkAgg(self.figure, master=self.window)
+        self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+        # 创建控制面板
+        self._create_control_panel()
+
+        # 设置关闭事件
+        self.window.protocol("WM_DELETE_WINDOW", self.hide)
+
+        # 初始化为隐藏状态
+        self.window.withdraw()
+
+    def _create_control_panel(self) -> None:
+        """创建控制面板"""
+        control_frame = tk.Frame(self.window)
+        control_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=5, pady=5)
+
+        # 显示模式选择
+        tk.Label(control_frame, text="显示模式:").pack(side=tk.LEFT)
+
+        self.display_mode = tk.StringVar(value="enhanced")
+        mode_frame = tk.Frame(control_frame)
+        mode_frame.pack(side=tk.LEFT, padx=10)
+
+        tk.Radiobutton(mode_frame, text="完整分析", variable=self.display_mode,
+                       value="enhanced", command=self.refresh_display).pack(side=tk.LEFT)
+        tk.Radiobutton(mode_frame, text="投影分析", variable=self.display_mode,
+                       value="simple", command=self.refresh_display).pack(side=tk.LEFT)
+        tk.Radiobutton(mode_frame, text="边界检测", variable=self.display_mode,
+                       value="boundary", command=self.refresh_display).pack(side=tk.LEFT)
+
+        # 导出按钮
+        tk.Button(control_frame, text="导出图像", command=self.export_figure).pack(side=tk.RIGHT, padx=5)
+        tk.Button(control_frame, text="清除显示", command=self.clear_display).pack(side=tk.RIGHT, padx=5)
+
+        # 当前数据存储
+        self.current_data = None
+
+    def show(self) -> None:
+        """显示调试窗口"""
+        if self.window is None:
+            self.create_window()
+
+        self.window.deiconify()
+        self.window.lift()
+        self.is_visible = True
+
+    def hide(self) -> None:
+        """隐藏调试窗口"""
+        if self.window:
+            self.window.withdraw()
+        self.is_visible = False
+
+    def toggle(self) -> None:
+        """切换显示状态"""
+        if self.is_visible:
+            self.hide()
+        else:
+            self.show()
+
+    def display_wave_analysis(self, h_proj: np.ndarray, v_proj: np.ndarray,
+                              h_internal_peaks: List[Dict], v_internal_peaks: List[Dict],
+                              h_boundary_peaks: List[Dict], v_boundary_peaks: List[Dict],
+                              corrected_img: np.ndarray, h_enhanced: np.ndarray,
+                              v_enhanced: np.ndarray, wave_data: Optional[Dict] = None) -> None:
+        """
+        修复版：显示波形分析结果，包含完整的边界检测信息
+        """
+        if not self.is_visible or self.figure is None:
+            return
+
+        # 保存当前数据
+        self.current_data = {
+            'h_proj': h_proj, 'v_proj': v_proj,
+            'h_internal_peaks': h_internal_peaks, 'v_internal_peaks': v_internal_peaks,
+            'h_boundary_peaks': h_boundary_peaks, 'v_boundary_peaks': v_boundary_peaks,
+            'corrected_img': corrected_img, 'h_enhanced': h_enhanced,
+            'v_enhanced': v_enhanced, 'wave_data': wave_data
+        }
+
+        self.refresh_display()
+
+    def refresh_display(self) -> None:
+        """刷新显示"""
+        if not self.current_data or not self.figure:
+            return
+
+        mode = self.display_mode.get()
+
+        if mode == "enhanced":
+            self._display_enhanced_mode()
+        elif mode == "boundary":
+            self._display_boundary_mode()
+        else:
+            self._display_simple_mode()
+
+        self.canvas.draw()
+
+    def _display_enhanced_mode(self) -> None:
+        """完整分析模式 - 显示所有处理步骤"""
+        self.figure.clear()
+
+        data = self.current_data
+
+        # 创建2x3的子图布局
+        ax1 = self.figure.add_subplot(2, 3, 1)
+        ax2 = self.figure.add_subplot(2, 3, 2)
+        ax3 = self.figure.add_subplot(2, 3, 3)
+        ax4 = self.figure.add_subplot(2, 3, 4)
+        ax5 = self.figure.add_subplot(2, 3, 5)
+        ax6 = self.figure.add_subplot(2, 3, 6)
+
+        # 显示原始矫正图像
+        ax1.imshow(data['corrected_img'], cmap='gray')
+        ax1.set_title('透视矫正后图像')
+        ax1.axis('off')
+
+        # 显示水平增强图像
+        ax2.imshow(data['h_enhanced'], cmap='gray')
+        ax2.set_title('水平方向增强')
+        ax2.axis('off')
+
+        # 显示垂直增强图像
+        ax3.imshow(data['v_enhanced'], cmap='gray')
+        ax3.set_title('垂直方向增强')
+        ax3.axis('off')
+
+        # 显示水平投影和波峰分析
+        self._plot_projection_with_boundary_detection(ax4, data['h_proj'],
+                                                      data['h_internal_peaks'],
+                                                      data['h_boundary_peaks'],
+                                                      "水平投影", "green")
+
+        # 显示垂直投影和波峰分析
+        self._plot_projection_with_boundary_detection(ax5, data['v_proj'],
+                                                      data['v_internal_peaks'],
+                                                      data['v_boundary_peaks'],
+                                                      "垂直投影", "blue")
+
+        # 显示分割结果概览
+        self._plot_split_overview(ax6, data['wave_data'])
+
+        self.figure.tight_layout()
+
+    def _display_boundary_mode(self) -> None:
+        """边界检测专用模式"""
+        self.figure.clear()
+
+        data = self.current_data
+
+        # 创建2x2的子图布局
+        ax1 = self.figure.add_subplot(2, 2, 1)
+        ax2 = self.figure.add_subplot(2, 2, 2)
+        ax3 = self.figure.add_subplot(2, 2, 3)
+        ax4 = self.figure.add_subplot(2, 2, 4)
+
+        # 矫正图像上叠加检测结果
+        self._plot_image_with_detected_lines(ax1, data)
+
+        # 详细的水平投影边界分析
+        self._plot_detailed_boundary_analysis(ax2, data['h_proj'],
+                                              data['h_internal_peaks'],
+                                              data['h_boundary_peaks'],
+                                              "水平投影边界分析", "green")
+
+        # 详细的垂直投影边界分析
+        self._plot_detailed_boundary_analysis(ax3, data['v_proj'],
+                                              data['v_internal_peaks'],
+                                              data['v_boundary_peaks'],
+                                              "垂直投影边界分析", "blue")
+
+        # 统计信息
+        self._plot_detection_statistics(ax4, data)
+
+        self.figure.tight_layout()
+
+    def _display_simple_mode(self) -> None:
+        """简化显示模式 - 只显示关键信息"""
+        self.figure.clear()
+
+        data = self.current_data
+
+        # 创建1x2的子图布局
+        ax1 = self.figure.add_subplot(1, 2, 1)
+        ax2 = self.figure.add_subplot(1, 2, 2)
+
+        # 显示水平投影和波峰
+        self._plot_projection_with_boundary_detection(ax1, data['h_proj'],
+                                                      data['h_internal_peaks'],
+                                                      data['h_boundary_peaks'],
+                                                      "水平投影分析", "green")
+
+        # 显示垂直投影和波峰
+        self._plot_projection_with_boundary_detection(ax2, data['v_proj'],
+                                                      data['v_internal_peaks'],
+                                                      data['v_boundary_peaks'],
+                                                      "垂直投影分析", "blue")
+
+        self.figure.tight_layout()
+
+    def _plot_projection_with_boundary_detection(self, ax, projection: np.ndarray,
+                                                 internal_peaks: List[Dict],
+                                                 boundary_peaks: List[Dict],
+                                                 title: str, color: str) -> None:
+        """绘制投影和边界检测结果"""
+        x_range = np.arange(len(projection))
+        ax.plot(x_range, projection, 'b-', alpha=0.7, label='投影信号')
+
+        # 标记内部网格线（主要颜色）
+        for i, peak in enumerate(internal_peaks):
+            pos = peak['position']
+            height = peak['height']
+            start = peak.get('start', pos)
+            end = peak.get('end', pos)
+
+            # 标记波峰位置
+            ax.axvline(x=pos, color=color, linestyle='-', alpha=0.8, linewidth=2)
+            ax.plot(pos, height, 'o', color=color, markersize=8)
+
+            # 标记波峰范围
+            ax.axvspan(start, end, color=color, alpha=0.3)
+
+            # 添加标签
+            ax.text(pos, height + max(projection) * 0.05, f'内{i + 1}',
+                    horizontalalignment='center', color=color, fontsize=8, fontweight='bold')
+
+        # 标记边界线（红色）
+        for i, peak in enumerate(boundary_peaks):
+            pos = peak['position']
+            height = peak['height']
+            start = peak.get('start', pos)
+            end = peak.get('end', pos)
+
+            # 标记波峰位置
+            ax.axvline(x=pos, color='red', linestyle='--', alpha=0.8, linewidth=2)
+            ax.plot(pos, height, 's', color='red', markersize=6)
+
+            # 标记波峰范围
+            ax.axvspan(start, end, color='red', alpha=0.2)
+
+            # 添加标签
+            ax.text(pos, height + max(projection) * 0.15, f'边{i + 1}',
+                    horizontalalignment='center', color='red', fontsize=8, fontweight='bold')
+
+        # 标记边界区域
+        boundary_threshold = len(projection) * 0.10
+        ax.axvspan(0, boundary_threshold, color='orange', alpha=0.1, label='边界区域')
+        ax.axvspan(len(projection) - boundary_threshold, len(projection),
+                   color='orange', alpha=0.1)
+
+        total_internal = len(internal_peaks)
+        total_boundary = len(boundary_peaks)
+        rows_or_cols = total_internal + 1
+
+        ax.set_title(f"{title}\n内部:{total_internal}条 边界:{total_boundary}条 → {rows_or_cols}行/列")
+        ax.set_xlabel('位置')
+        ax.set_ylabel('强度')
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+
+    def _plot_detailed_boundary_analysis(self, ax, projection: np.ndarray,
+                                         internal_peaks: List[Dict],
+                                         boundary_peaks: List[Dict],
+                                         title: str, color: str) -> None:
+        """绘制详细的边界分析"""
+        x_range = np.arange(len(projection))
+        ax.plot(x_range, projection, 'b-', alpha=0.5, label='原始信号')
+
+        # 边界阈值线
+        boundary_threshold = len(projection) * 0.10
+        ax.axvline(x=boundary_threshold, color='orange', linestyle=':', alpha=0.7, label='边界阈值')
+        ax.axvline(x=len(projection) - boundary_threshold, color='orange', linestyle=':', alpha=0.7)
+
+        # 绘制所有峰值的分类结果
+        all_peaks = internal_peaks + boundary_peaks
+
+        for peak in all_peaks:
+            pos = peak['position']
+            height = peak['height']
+
+            if peak in internal_peaks:
+                ax.plot(pos, height, 'o', color=color, markersize=10,
+                        label='内部网格线' if peak == internal_peaks[0] else "")
+                ax.text(pos, height + max(projection) * 0.1, f'{pos}',
+                        horizontalalignment='center', color=color, fontsize=8)
+            else:
+                ax.plot(pos, height, 's', color='red', markersize=8,
+                        label='边界线' if peak == boundary_peaks[0] else "")
+                ax.text(pos, height + max(projection) * 0.1, f'{pos}',
+                        horizontalalignment='center', color='red', fontsize=8)
+
+        ax.set_title(title)
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+
+    def _plot_image_with_detected_lines(self, ax, data: Dict) -> None:
+        """在图像上叠加检测到的线条"""
+        img = data['corrected_img']
+        ax.imshow(img, cmap='gray')
+
+        # 绘制检测到的水平线（内部网格线）
+        for peak in data['h_internal_peaks']:
+            y = peak['position']
+            ax.axhline(y=y, color='green', linewidth=2, alpha=0.7)
+            ax.text(img.shape[1] * 0.02, y, f'H{peak["position"]}',
+                    color='green', fontsize=8, fontweight='bold')
+
+        # 绘制检测到的垂直线（内部网格线）
+        for peak in data['v_internal_peaks']:
+            x = peak['position']
+            ax.axvline(x=x, color='blue', linewidth=2, alpha=0.7)
+            ax.text(x, img.shape[0] * 0.02, f'V{peak["position"]}',
+                    color='blue', fontsize=8, fontweight='bold', rotation=90)
+
+        # 绘制边界线
+        for peak in data['h_boundary_peaks']:
+            y = peak['position']
+            ax.axhline(y=y, color='red', linewidth=1, alpha=0.5, linestyle='--')
+
+        for peak in data['v_boundary_peaks']:
+            x = peak['position']
+            ax.axvline(x=x, color='red', linewidth=1, alpha=0.5, linestyle='--')
+
+        ax.set_title('检测结果叠加图')
+        ax.axis('off')
+
+    def _plot_detection_statistics(self, ax, data: Dict) -> None:
+        """绘制检测统计信息"""
+        ax.axis('off')
+
+        h_internal = len(data['h_internal_peaks'])
+        h_boundary = len(data['h_boundary_peaks'])
+        v_internal = len(data['v_internal_peaks'])
+        v_boundary = len(data['v_boundary_peaks'])
+
+        rows = h_internal + 1
+        cols = v_internal + 1
+
+        stats_text = f"""检测统计信息:
+
+水平方向:
+  • 内部网格线: {h_internal} 条
+  • 边界线: {h_boundary} 条
+  • 推荐行数: {rows}
+
+垂直方向:
+  • 内部网格线: {v_internal} 条  
+  • 边界线: {v_boundary} 条
+  • 推荐列数: {cols}
+
+最终分割:
+  • {rows} 行 × {cols} 列
+  • 总计: {rows * cols} 个区块
+
+边界判定标准:
+  • 边界阈值: 10% 边缘区域
+  • 内部网格线数 + 1 = 区块数
+"""
+
+        ax.text(0.05, 0.95, stats_text, transform=ax.transAxes, fontsize=10,
+                verticalalignment='top', fontfamily='monospace',
+                bbox=dict(boxstyle="round,pad=0.5", facecolor="lightgray", alpha=0.8))
+
+        ax.set_title('统计信息')
+
+    def _plot_split_overview(self, ax, wave_data: Optional[Dict]) -> None:
+        """绘制分割结果概览"""
+        if not wave_data:
+            ax.text(0.5, 0.5, '无波峰数据', ha='center', va='center', transform=ax.transAxes)
+            ax.set_title('分割概览')
+            return
+
+        h_lines = wave_data.get('h_split_lines', [])
+        v_lines = wave_data.get('v_split_lines', [])
+        shape = wave_data.get('corrected_shape', (100, 100))
+
+        # 绘制网格
+        height, width = shape[:2]
+
+        # 绘制水平分割线
+        for line_pos in h_lines:
+            ax.axhline(y=line_pos, color='green', linestyle='-', alpha=0.7, linewidth=2)
+
+        # 绘制垂直分割线
+        for line_pos in v_lines:
+            ax.axvline(x=line_pos, color='blue', linestyle='-', alpha=0.7, linewidth=2)
+
+        # 设置坐标轴
+        ax.set_xlim(0, width)
+        ax.set_ylim(height, 0)  # 翻转Y轴以匹配图像坐标
+        ax.set_aspect('equal')
+
+        rows = len(h_lines) + 1
+        cols = len(v_lines) + 1
+
+        ax.set_title(f'分割网格预览\n{rows}行 × {cols}列 = {rows * cols}个区块')
+        ax.set_xlabel('宽度')
+        ax.set_ylabel('高度')
+        ax.grid(True, alpha=0.3)
+
+    def clear_display(self) -> None:
+        """清除显示"""
+        if self.figure:
+            self.figure.clear()
+            self.canvas.draw()
+        self.current_data = None
+
+    def export_figure(self) -> None:
+        """导出当前图像"""
+        if not self.figure or not self.current_data:
+            return
+
+        from tkinter import filedialog
+        import os
+
+        filename = filedialog.asksaveasfilename(
+            title="导出调试图像",
+            defaultextension=".png",
+            filetypes=[("PNG files", "*.png"), ("PDF files", "*.pdf"), ("All files", "*.*")]
+        )
+
+        if filename:
+            try:
+                self.figure.savefig(filename, dpi=300, bbox_inches='tight')
+                print(f"调试图像已导出到: {filename}")
+            except Exception as e:
+                print(f"导出失败: {str(e)}")
