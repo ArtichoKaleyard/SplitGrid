@@ -79,9 +79,9 @@ class MatrixSplitTool:
         # 自动推荐参数
         self.contrast_var = tk.DoubleVar(value=1.0)       # 对比度增强因子
         self.min_block_count_var = tk.IntVar(value=2)     # 最小期望区块数
-        self.max_block_count_var = tk.IntVar(value=10)    # 最大期望区块数
-        self.sensitivity_var = tk.DoubleVar(value=0.05)   # 灵敏度阈值
-        self.border_percent_var = tk.DoubleVar(value=0.1) # 边界忽略百分比
+        self.max_block_count_var = tk.IntVar(value=100)    # 最大期望区块数
+        self.sensitivity_var = tk.DoubleVar(value=0.5)   # 灵敏度阈值
+        self.border_percent_var = tk.DoubleVar(value=0.02) # 边界忽略百分比
 
         # 存储手动设置的参数，用于在自动推荐后恢复
         self.manual_params: Dict[str, Union[int, float]] = {
@@ -349,11 +349,11 @@ class MatrixSplitTool:
         contrast_frame = tk.Frame(auto_params_frame)
         contrast_frame.pack(fill=tk.X, pady=2)
         tk.Label(contrast_frame, text="对比度:").pack(side=tk.LEFT)
-        contrast_spin = tk.Spinbox(contrast_frame, from_=0.5, to=3.0, increment=0.1,
+        contrast_spin = tk.Spinbox(contrast_frame, from_=0.1, to=3.0, increment=0.1,
                                    textvariable=self.contrast_var, width=5)
         contrast_spin.pack(side=tk.LEFT, padx=5)
 
-        contrast_scale = tk.Scale(contrast_frame, from_=0.5, to=3.0, resolution=0.1, orient=tk.HORIZONTAL,
+        contrast_scale = tk.Scale(contrast_frame, from_=0.1, to=3.0, resolution=0.1, orient=tk.HORIZONTAL,
                                   variable=self.contrast_var, showvalue=0)
         contrast_scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
@@ -369,7 +369,7 @@ class MatrixSplitTool:
         max_block_frame = tk.Frame(auto_params_frame)
         max_block_frame.pack(fill=tk.X, pady=2)
         tk.Label(max_block_frame, text="最大区块数:").pack(side=tk.LEFT)
-        max_block_spin = tk.Spinbox(max_block_frame, from_=2, to=50,
+        max_block_spin = tk.Spinbox(max_block_frame, from_=2, to=200,
                                     textvariable=self.max_block_count_var, width=5)
         max_block_spin.pack(side=tk.LEFT, padx=5)
 
@@ -377,11 +377,11 @@ class MatrixSplitTool:
         sensitivity_frame = tk.Frame(auto_params_frame)
         sensitivity_frame.pack(fill=tk.X, pady=2)
         tk.Label(sensitivity_frame, text="灵敏度:").pack(side=tk.LEFT)
-        sensitivity_spin = tk.Spinbox(sensitivity_frame, from_=0.01, to=0.2, increment=0.01,
+        sensitivity_spin = tk.Spinbox(sensitivity_frame, from_=0.01, to=1, increment=0.01,
                                       textvariable=self.sensitivity_var, width=5)
         sensitivity_spin.pack(side=tk.LEFT, padx=5)
 
-        sensitivity_scale = tk.Scale(sensitivity_frame, from_=0.01, to=0.2, resolution=0.01, orient=tk.HORIZONTAL,
+        sensitivity_scale = tk.Scale(sensitivity_frame, from_=0.01, to=1, resolution=0.01, orient=tk.HORIZONTAL,
                                      variable=self.sensitivity_var, showvalue=0)
         sensitivity_scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
@@ -521,7 +521,7 @@ class MatrixSplitTool:
     def analyze_waves_with_perspective_correction(self, gray_img: np.ndarray, polygon_points: np.ndarray) -> Tuple[
         int, int]:
         """
-        改进的波形分析算法，首先进行透视矫正，将倾斜四边形拉伸为标准矩形
+        改进的波形分析算法，基于平均间隔智能识别边界线
         """
         # 获取当前控制参数
         contrast_factor = self.contrast_var.get()
@@ -530,50 +530,59 @@ class MatrixSplitTool:
         sensitivity = self.sensitivity_var.get()
 
         try:
-            # 1. 首先进行透视矫正，将倾斜四边形变换为标准矩形
+            # 1. 透视矫正
             corrected_img = self.apply_perspective_correction(gray_img, polygon_points)
-
             if corrected_img is None or corrected_img.size == 0:
                 print("透视矫正失败，使用原始图像")
                 corrected_img = gray_img
 
-            # 2. 对矫正后的图像进行预处理
+            # 2. 预处理
             processed_img = self.preprocess_for_wave_analysis(corrected_img, contrast_factor)
 
-            # 3. 进行定向形态学操作，增强水平和垂直线条
+            # 3. 应用定向形态学操作
             h_enhanced, v_enhanced = self.apply_directional_morphology(processed_img)
 
-            # 4. 计算投影
+            # 4. 计算完整投影
             h_proj = np.sum(h_enhanced, axis=1)  # 水平投影
             v_proj = np.sum(v_enhanced, axis=0)  # 垂直投影
 
-            # 5. 归一化和平滑投影数据
+            # 5. 归一化和平滑
             h_proj_smooth = self.normalize_and_smooth_projection(h_proj)
             v_proj_smooth = self.normalize_and_smooth_projection(v_proj)
 
-            # 6. 自适应阈值计算
+            # 6. 初步识别所有峰值
             h_threshold = self.calculate_adaptive_threshold(h_proj_smooth, sensitivity)
             v_threshold = self.calculate_adaptive_threshold(v_proj_smooth, sensitivity)
 
-            # 7. 识别波形
-            h_waves = self.identify_waves_improved(h_proj_smooth, h_threshold)
-            v_waves = self.identify_waves_improved(v_proj_smooth, v_threshold)
+            h_all_peaks = self.find_all_peaks(h_proj_smooth, h_threshold)
+            v_all_peaks = self.find_all_peaks(v_proj_smooth, v_threshold)
 
-            # 8. 如果启用了调试模式，显示分析结果
+            # 7. 智能分离边界线和内部网格线
+            h_internal_peaks, h_boundary_peaks = self.separate_boundary_and_internal_peaks(
+                h_all_peaks, len(h_proj_smooth))
+            v_internal_peaks, v_boundary_peaks = self.separate_boundary_and_internal_peaks(
+                v_all_peaks, len(v_proj_smooth))
+
+            # 8. 调试显示
             if self.debug_mode:
-                self.show_debug_waves_enhanced(h_proj_smooth, v_proj_smooth, h_waves, v_waves,
-                                               h_threshold, v_threshold, corrected_img, h_enhanced, v_enhanced)
+                self.show_debug_waves_with_boundary_separation(
+                    h_proj_smooth, v_proj_smooth,
+                    h_internal_peaks, v_internal_peaks,
+                    h_boundary_peaks, v_boundary_peaks,
+                    h_threshold, v_threshold, corrected_img, h_enhanced, v_enhanced)
 
-            # 9. 确定最终的行列数
-            rows = len(h_waves)
-            cols = len(v_waves)
+            # 9. 确定最终行列数（内部网格线数+1=区块数）
+            rows = len(h_internal_peaks) + 1
+            cols = len(v_internal_peaks) + 1
 
             # 确保结果在合理范围内
             rows = max(min_blocks, min(max_blocks, rows))
             cols = max(min_blocks, min(max_blocks, cols))
 
-            print(f"透视矫正后波形分析结果: 水平波={len(h_waves)}, 垂直波={len(v_waves)}")
-            print(f"推荐: {rows}行 x {cols}列")
+            print(f"智能边界分离结果:")
+            print(f"  水平方向: {len(h_internal_peaks)}条内部网格线, {len(h_boundary_peaks)}条边界线")
+            print(f"  垂直方向: {len(v_internal_peaks)}条内部网格线, {len(v_boundary_peaks)}条边界线")
+            print(f"  推荐: {rows}行 x {cols}列")
 
             return rows, cols
 
@@ -582,6 +591,209 @@ class MatrixSplitTool:
             import traceback
             traceback.print_exc()
             return min_blocks, min_blocks
+
+    def find_all_peaks(self, signal: np.ndarray, threshold: float) -> List[Tuple[int, int]]:
+        """
+        找到所有超过阈值的峰值区域
+        """
+        peaks = []
+        in_peak = False
+        peak_start = 0
+
+        # 动态计算最小峰宽度
+        min_peak_width = max(1, len(signal) // 200)
+
+        # 使用滞后比较避免噪声
+        high_threshold = threshold * 1.1
+        low_threshold = threshold * 0.9
+
+        for i in range(len(signal)):
+            if not in_peak and signal[i] > high_threshold:
+                in_peak = True
+                peak_start = i
+            elif in_peak and signal[i] < low_threshold:
+                in_peak = False
+                if i - peak_start >= min_peak_width:
+                    # 找到峰值的中心位置
+                    peak_center = peak_start + np.argmax(signal[peak_start:i])
+                    peaks.append((peak_start, i, peak_center))
+
+        # 处理最后一个峰值
+        if in_peak and len(signal) - peak_start >= min_peak_width:
+            peak_center = peak_start + np.argmax(signal[peak_start:])
+            peaks.append((peak_start, len(signal), peak_center))
+
+        return peaks
+
+    def separate_boundary_and_internal_peaks(self, all_peaks: List[Tuple[int, int, int]],
+                                             signal_length: int) -> Tuple[
+        List[Tuple[int, int, int]], List[Tuple[int, int, int]]]:
+        """
+        基于间隔分析分离边界线和内部网格线
+        """
+        if len(all_peaks) <= 2:
+            # 峰值太少，无法区分边界和内部
+            return all_peaks, []
+
+        # 计算所有峰值中心的位置
+        peak_centers = [peak[2] for peak in all_peaks]
+        peak_centers.sort()
+
+        # 计算相邻峰值的间隔
+        intervals = []
+        for i in range(1, len(peak_centers)):
+            intervals.append(peak_centers[i] - peak_centers[i - 1])
+
+        if not intervals:
+            return all_peaks, []
+
+        # 计算间隔的统计信息
+        mean_interval = np.mean(intervals)
+        std_interval = np.std(intervals)
+
+        print(f"峰值间隔分析: 平均={mean_interval:.1f}, 标准差={std_interval:.1f}")
+
+        # 识别边界峰值的策略：
+        # 1. 位置在最边缘的峰值
+        # 2. 与其他峰值间隔明显异常的峰值
+
+        boundary_peaks = []
+        internal_peaks = []
+
+        # 边界判定阈值
+        edge_threshold = signal_length * 0.15  # 距离边缘15%以内认为是边界区域
+        interval_threshold = mean_interval * 1.5  # 间隔超过平均值1.5倍认为可能是边界
+
+        for i, peak in enumerate(all_peaks):
+            start, end, center = peak
+            is_boundary = False
+
+            # 检查是否在边缘区域
+            if center < edge_threshold or center > signal_length - edge_threshold:
+                is_boundary = True
+                print(f"峰值@{center}被识别为边界峰值（位置原因）")
+
+            # 检查间隔是否异常
+            elif len(peak_centers) > 2:
+                # 找到当前峰值在排序列表中的位置
+                center_idx = peak_centers.index(center)
+
+                # 检查左侧间隔
+                if center_idx > 0:
+                    left_interval = center - peak_centers[center_idx - 1]
+                    if left_interval > interval_threshold:
+                        is_boundary = True
+                        print(f"峰值@{center}被识别为边界峰值（左间隔异常: {left_interval:.1f}）")
+
+                # 检查右侧间隔
+                if center_idx < len(peak_centers) - 1 and not is_boundary:
+                    right_interval = peak_centers[center_idx + 1] - center
+                    if right_interval > interval_threshold:
+                        is_boundary = True
+                        print(f"峰值@{center}被识别为边界峰值（右间隔异常: {right_interval:.1f}）")
+
+            if is_boundary:
+                boundary_peaks.append(peak)
+            else:
+                internal_peaks.append(peak)
+
+        # 进一步验证：确保边界峰值数量合理（每边最多1个）
+        if len(boundary_peaks) > 2:
+            # 如果边界峰值过多，只保留最边缘的两个
+            boundary_centers = [(peak[2], peak) for peak in boundary_peaks]
+            boundary_centers.sort()
+
+            # 保留最左和最右的峰值作为边界
+            final_boundary = [boundary_centers[0][1], boundary_centers[-1][1]]
+
+            # 其余的重新归类为内部峰值
+            for _, peak in boundary_centers[1:-1]:
+                internal_peaks.append(peak)
+
+            boundary_peaks = final_boundary
+            print(f"边界峰值过多，重新筛选后保留{len(boundary_peaks)}个")
+
+        return internal_peaks, boundary_peaks
+
+    def show_debug_waves_with_boundary_separation(self, h_proj: np.ndarray, v_proj: np.ndarray,
+                                                  h_internal: List[Tuple[int, int, int]],
+                                                  v_internal: List[Tuple[int, int, int]],
+                                                  h_boundary: List[Tuple[int, int, int]],
+                                                  v_boundary: List[Tuple[int, int, int]],
+                                                  h_threshold: float, v_threshold: float,
+                                                  corrected_img: np.ndarray, h_enhanced: np.ndarray,
+                                                  v_enhanced: np.ndarray) -> None:
+        """
+        显示边界线和内部网格线的分离结果
+        """
+        if not self.debug_mode or self.debug_window is None:
+            return
+
+        self.debug_window.deiconify()
+        self.debug_fig.clear()
+
+        # 创建2x3布局
+        ax1 = self.debug_fig.add_subplot(2, 3, 1)
+        ax2 = self.debug_fig.add_subplot(2, 3, 2)
+        ax3 = self.debug_fig.add_subplot(2, 3, 3)
+        ax4 = self.debug_fig.add_subplot(2, 3, 4)
+        ax5 = self.debug_fig.add_subplot(2, 3, 5)
+
+        # 显示图像
+        ax1.imshow(corrected_img, cmap='gray')
+        ax1.set_title('透视矫正后图像')
+        ax1.axis('off')
+
+        ax2.imshow(h_enhanced, cmap='gray')
+        ax2.set_title('水平方向增强')
+        ax2.axis('off')
+
+        ax3.imshow(v_enhanced, cmap='gray')
+        ax3.set_title('垂直方向增强')
+        ax3.axis('off')
+
+        # 绘制水平投影
+        x_range = np.arange(len(h_proj))
+        ax4.plot(x_range, h_proj, 'b-', alpha=0.7, label='投影')
+        ax4.axhline(y=h_threshold, color='r', linestyle='--', alpha=0.7, label="阈值线")
+
+        # 标记内部网格线（绿色）
+        for i, (start, end, center) in enumerate(h_internal):
+            ax4.axvspan(start, end, color='green', alpha=0.3)
+            ax4.text(center, max(h_proj) * 0.9, f"内{i + 1}",
+                     horizontalalignment='center', color='green', fontsize=8)
+
+        # 标记边界线（红色）
+        for i, (start, end, center) in enumerate(h_boundary):
+            ax4.axvspan(start, end, color='red', alpha=0.3)
+            ax4.text(center, max(h_proj) * 0.8, f"边{i + 1}",
+                     horizontalalignment='center', color='red', fontsize=8)
+
+        ax4.set_title(f"水平投影 (内部:{len(h_internal)}, 边界:{len(h_boundary)})")
+        ax4.legend()
+
+        # 绘制垂直投影
+        x_range = np.arange(len(v_proj))
+        ax5.plot(x_range, v_proj, 'b-', alpha=0.7, label='投影')
+        ax5.axhline(y=v_threshold, color='r', linestyle='--', alpha=0.7, label="阈值线")
+
+        # 标记内部网格线（蓝色）
+        for i, (start, end, center) in enumerate(v_internal):
+            ax5.axvspan(start, end, color='blue', alpha=0.3)
+            ax5.text(center, max(v_proj) * 0.9, f"内{i + 1}",
+                     horizontalalignment='center', color='blue', fontsize=8)
+
+        # 标记边界线（红色）
+        for i, (start, end, center) in enumerate(v_boundary):
+            ax5.axvspan(start, end, color='red', alpha=0.3)
+            ax5.text(center, max(v_proj) * 0.8, f"边{i + 1}",
+                     horizontalalignment='center', color='red', fontsize=8)
+
+        ax5.set_title(f"垂直投影 (内部:{len(v_internal)}, 边界:{len(v_boundary)})")
+        ax5.legend()
+
+        self.debug_fig.tight_layout()
+        self.debug_canvas.draw()
 
     def apply_perspective_correction(self, gray_img: np.ndarray, polygon_points: np.ndarray) -> Optional[np.ndarray]:
         """
@@ -778,25 +990,22 @@ class MatrixSplitTool:
     def show_debug_waves_enhanced(self, h_proj: np.ndarray, v_proj: np.ndarray,
                                   h_waves: List[Tuple[int, int]], v_waves: List[Tuple[int, int]],
                                   h_threshold: float, v_threshold: float,
-                                  corrected_img: np.ndarray, h_enhanced: np.ndarray, v_enhanced: np.ndarray) -> None:
+                                  corrected_img: np.ndarray, h_enhanced: np.ndarray, v_enhanced: np.ndarray,
+                                  h_excluded_ranges: List[Tuple[int, int]] = None,
+                                  v_excluded_ranges: List[Tuple[int, int]] = None) -> None:
         """
-        增强的调试显示，包含透视矫正后的图像和形态学处理结果
+        增强的调试显示，显示边界排除信息
         """
         if not self.debug_mode or self.debug_window is None:
             return
 
         self.debug_window.deiconify()
-
-        # 清除旧图并重新布局
         self.debug_fig.clear()
 
-        # 创建2x3的子图布局
-        # 第一行：原始矫正图像、水平增强、垂直增强
+        # 创建2x3布局
         ax1 = self.debug_fig.add_subplot(2, 3, 1)
         ax2 = self.debug_fig.add_subplot(2, 3, 2)
         ax3 = self.debug_fig.add_subplot(2, 3, 3)
-
-        # 第二行：水平投影、垂直投影
         ax4 = self.debug_fig.add_subplot(2, 3, 4)
         ax5 = self.debug_fig.add_subplot(2, 3, 5)
 
@@ -813,32 +1022,44 @@ class MatrixSplitTool:
         ax3.set_title('垂直方向增强')
         ax3.axis('off')
 
-        # 绘制投影和波形
+        # 绘制水平投影
         x_range = np.arange(len(h_proj))
-        ax4.plot(x_range, h_proj)
+        ax4.plot(x_range, h_proj, 'b-', alpha=0.7, label='原始投影')
         ax4.axhline(y=h_threshold, color='r', linestyle='--', alpha=0.7, label="阈值线")
 
+        # 标记排除的边界区域
+        if h_excluded_ranges:
+            for start, end in h_excluded_ranges:
+                ax4.axvspan(start, end, color='red', alpha=0.2, label='边界区域')
+
+        # 标记检测到的网格线
         for i, (start, end) in enumerate(h_waves):
             ax4.axvspan(start, end, color='green', alpha=0.3)
-            ax4.text((start + end) / 2, max(h_proj) * 0.9, f"H{i + 1}",
+            ax4.text((start + end) / 2, max(h_proj) * 0.9, f"网格{i + 1}",
                      horizontalalignment='center', color='green', fontsize=8)
 
-        ax4.set_title(f"水平投影 ({len(h_waves)}个波)")
+        ax4.set_title(f"水平投影 (检测到{len(h_waves)}条网格线)")
         ax4.legend()
 
+        # 绘制垂直投影
         x_range = np.arange(len(v_proj))
-        ax5.plot(x_range, v_proj)
+        ax5.plot(x_range, v_proj, 'b-', alpha=0.7, label='原始投影')
         ax5.axhline(y=v_threshold, color='r', linestyle='--', alpha=0.7, label="阈值线")
 
+        # 标记排除的边界区域
+        if v_excluded_ranges:
+            for start, end in v_excluded_ranges:
+                ax5.axvspan(start, end, color='red', alpha=0.2, label='边界区域')
+
+        # 标记检测到的网格线
         for i, (start, end) in enumerate(v_waves):
             ax5.axvspan(start, end, color='blue', alpha=0.3)
-            ax5.text((start + end) / 2, max(v_proj) * 0.9, f"V{i + 1}",
+            ax5.text((start + end) / 2, max(v_proj) * 0.9, f"网格{i + 1}",
                      horizontalalignment='center', color='blue', fontsize=8)
 
-        ax5.set_title(f"垂直投影 ({len(v_waves)}个波)")
+        ax5.set_title(f"垂直投影 (检测到{len(v_waves)}条网格线)")
         ax5.legend()
 
-        # 调整布局
         self.debug_fig.tight_layout()
         self.debug_canvas.draw()
 
