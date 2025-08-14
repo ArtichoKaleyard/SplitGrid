@@ -135,7 +135,7 @@ class MainWindow:
         edit_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="编辑", menu=edit_menu)
         edit_menu.add_command(label="还原配置", command=self._restore_config, accelerator="Ctrl+Z")
-        edit_menu.add_command(label="应用分割", command=self._apply_split, accelerator="Space")
+        edit_menu.add_command(label="应用分割", command=self._apply_split, accelerator="Enter")
 
         # 视图菜单
         view_menu = tk.Menu(self.menubar, tearoff=0)
@@ -363,7 +363,7 @@ class MainWindow:
         action_frame.pack(fill=tk.X)
 
         # 主要操作按钮
-        tk.Button(action_frame, text="应用分割 (Space)", command=self._apply_split,
+        tk.Button(action_frame, text="应用分割 (Enter)", command=self._apply_split,
                   font=("Arial", 11, "bold"), bg="#4CAF50", fg="white", height=2).pack(fill=tk.X, pady=(0, 6))
 
         # 次要操作按钮
@@ -401,7 +401,7 @@ class MainWindow:
         self.root.bind("<Control-q>", lambda e: self.root.quit())
         self.root.bind("<Left>", lambda e: self._prev_image())
         self.root.bind("<Right>", lambda e: self._next_image())
-        self.root.bind("<space>", lambda e: self._apply_split())
+        self.root.bind("<Return>", lambda e: self._apply_split())
         self.root.bind("<Control-z>", lambda e: self._restore_config())
         self.root.bind("<r>", lambda e: self._reset_zoom())
         if self.debug_mode:
