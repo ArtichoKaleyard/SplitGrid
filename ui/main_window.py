@@ -59,6 +59,9 @@ class MainWindow:
         self.pan_start_x: int = 0
         self.pan_start_y: int = 0
 
+        # 网格绘制相关
+        self.grid_canvas_items: List[int] = []  # 存储网格canvas项目ID
+
     def _setup_window(self) -> None:
         """设置主窗口"""
         self.root.title("阵列分割标注工具")
@@ -309,7 +312,10 @@ class MainWindow:
                                  textvariable=variable, width=8, font=("Arial", 10))
 
         spinbox.pack(side=tk.LEFT, padx=(0, 8))
-        spinbox.bind("<KeyRelease>", self._update_preview)
+
+        # 绑定实时更新事件
+        spinbox.bind("<KeyRelease>", self._on_parameter_change)
+        spinbox.bind("<FocusOut>", self._on_parameter_change)
 
         # 滑动条
         if is_float:
@@ -320,12 +326,17 @@ class MainWindow:
                              orient=tk.HORIZONTAL, variable=variable, showvalue=0, length=120)
 
         scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        scale.bind("<ButtonRelease-1>", self._update_preview)
+
+        # 绑定实时更新事件
+        scale.bind("<Motion>", self._on_parameter_change)
+        scale.bind("<ButtonRelease-1>", self._on_parameter_change)
 
         # 绑定行列数变化事件
         if variable in [self.rows_var, self.cols_var]:
+            scale.bind("<Motion>", self._on_row_col_change)
             scale.bind("<ButtonRelease-1>", self._on_row_col_change)
             spinbox.bind("<KeyRelease>", self._on_row_col_change)
+            spinbox.bind("<FocusOut>", self._on_row_col_change)
 
     def _create_action_buttons(self) -> None:
         """创建操作按钮区域"""
@@ -715,6 +726,16 @@ Ctrl+Z    - 还原配置
                 self.status_var.set(f"列数已限制为最大值: {max_blocks}")
 
         self._update_status_info()
+        # 实时更新预览
+        self._update_preview()
+
+    def _on_parameter_change(self, *args) -> None:
+        """参数改变事件 - 实时更新预览"""
+        # 延迟更新以避免频繁计算
+        if hasattr(self, '_update_timer'):
+            self.root.after_cancel(self._update_timer)
+
+        self._update_timer = self.root.after(50, self._update_preview)
 
     def _update_preview(self, *args) -> None:
         """更新预览"""
@@ -827,32 +848,18 @@ Ctrl+Z    - 还原配置
 
     # 图像显示相关方法
     def _display_image(self) -> None:
-        """显示图像"""
+        """显示图像和网格"""
         if self.current_image is None:
             return
 
-        # 创建副本用于绘制
-        display_img = self.current_image.copy()
-        line_thickness = self.line_thickness_var.get()
+        # 首先显示图像（不包含网格线）
+        self._display_scaled_image(self.current_image.copy())
 
-        # 绘制标注
-        if self.current_labels:
-            for i, shape in enumerate(self.current_labels.get("shapes", [])):
-                if shape["shape_type"] == "polygon":
-                    points = np.array(shape["points"], dtype=np.int32)
-                    color = (0, 255, 0) if i == self.selected_polygon_idx else (0, 0, 255)
-                    cv2.polylines(display_img, [points], True, color, max(1, line_thickness))
-
-        # 绘制预览多边形
-        for poly in self.preview_polygons:
-            points = np.array(poly["points"], dtype=np.int32)
-            cv2.polylines(display_img, [points], True, (255, 165, 0), max(1, line_thickness))
-
-        # 显示缩放后的图像
-        self._display_scaled_image(display_img)
+        # 然后在canvas上绘制矢量化的网格线
+        self._draw_vector_grid()
 
     def _display_scaled_image(self, img: np.ndarray) -> None:
-        """显示缩放后的图像"""
+        """显示缩放后的图像（仅图像，不含网格）"""
         canvas_width = self.canvas.winfo_width()
         canvas_height = self.canvas.winfo_height()
 
@@ -901,6 +908,51 @@ Ctrl+Z    - 还原配置
 
         # 更新坐标转换器
         self.coordinate_converter.update_transform(scale, offset_x, offset_y)
+
+    def _draw_vector_grid(self) -> None:
+        """在canvas上绘制矢量化的网格线"""
+        # 清除之前的网格
+        for item in self.grid_canvas_items:
+            self.canvas.delete(item)
+        self.grid_canvas_items.clear()
+
+        if not self.current_labels:
+            return
+
+        line_thickness = max(1, self.line_thickness_var.get())
+
+        # 绘制原始标注多边形
+        for i, shape in enumerate(self.current_labels.get("shapes", [])):
+            if shape["shape_type"] == "polygon":
+                points = shape["points"]
+                canvas_points = []
+
+                for point in points:
+                    canvas_x, canvas_y = self.coordinate_converter.image_to_canvas(point[0], point[1])
+                    canvas_points.extend([canvas_x, canvas_y])
+
+                if len(canvas_points) >= 6:  # 至少3个点
+                    color = "#00FF00" if i == self.selected_polygon_idx else "#0000FF"  # 绿色选中，蓝色未选中
+
+                    # 绘制多边形边框
+                    item = self.canvas.create_polygon(canvas_points, outline=color,
+                                                      fill="", width=line_thickness)
+                    self.grid_canvas_items.append(item)
+
+        # 绘制预览分割网格
+        for poly in self.preview_polygons:
+            points = poly["points"]
+            canvas_points = []
+
+            for point in points:
+                canvas_x, canvas_y = self.coordinate_converter.image_to_canvas(point[0], point[1])
+                canvas_points.extend([canvas_x, canvas_y])
+
+            if len(canvas_points) >= 6:  # 至少3个点
+                # 绘制分割网格（橙色）
+                item = self.canvas.create_polygon(canvas_points, outline="#FFA500",
+                                                  fill="", width=line_thickness)
+                self.grid_canvas_items.append(item)
 
     def _resize_image(self, event: Optional[tk.Event] = None) -> None:
         """窗口大小改变时重新显示图像"""
