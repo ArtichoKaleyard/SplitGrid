@@ -86,6 +86,7 @@ class MainWindow:
         # 功能开关
         self.auto_recommend_var = tk.BooleanVar(value=self.split_settings.use_auto_recommend)
         self.split_mode_var = tk.StringVar(value=self.split_settings.mode)
+        self.directional_enhancement_var = tk.BooleanVar(value=self.split_settings.enable_directional_enhancement)  # 新增
 
         # 状态信息
         self.status_var = tk.StringVar(value="就绪")
@@ -266,15 +267,32 @@ class MainWindow:
                        value=self.settings.SPLIT_MODE_WAVE_BASED, font=("Arial", 10),
                        command=self._on_split_mode_change).pack(side=tk.LEFT, padx=(10, 0))
 
+        # 功能开关
+        options_frame = tk.Frame(mode_frame)
+        options_frame.pack(fill=tk.X, pady=(0, 8))
+
         # 自动推荐
-        auto_frame = tk.Frame(mode_frame)
-        auto_frame.pack(fill=tk.X)
+        auto_frame = tk.Frame(options_frame)
+        auto_frame.pack(fill=tk.X, pady=(0, 4))
 
         tk.Checkbutton(auto_frame, text="自动推荐参数", variable=self.auto_recommend_var,
                        font=("Arial", 10), command=self._toggle_auto_recommend).pack(side=tk.LEFT)
 
         tk.Button(auto_frame, text="立即推荐", command=self._recommend_params,
                   font=("Arial", 9), width=10).pack(side=tk.RIGHT)
+
+        # 方向增强开关
+        enhancement_frame = tk.Frame(options_frame)
+        enhancement_frame.pack(fill=tk.X)
+
+        tk.Checkbutton(enhancement_frame, text="启用方向增强",
+                       variable=self.directional_enhancement_var,
+                       font=("Arial", 10),
+                       command=self._toggle_directional_enhancement).pack(side=tk.LEFT)
+
+        # 添加说明按钮
+        tk.Button(enhancement_frame, text="?", command=self._show_enhancement_help,
+                  font=("Arial", 8), width=3).pack(side=tk.RIGHT)
 
     def _create_main_params_section(self) -> None:
         """创建主要参数区域"""
@@ -678,7 +696,7 @@ Ctrl+Z    - 还原配置
             masked_image = cv2.bitwise_and(self.current_image, self.current_image, mask=mask)
             gray = cv2.cvtColor(masked_image, cv2.COLOR_BGR2GRAY)
 
-            # 推荐参数
+            # 推荐参数（传递方向增强设置）
             rows, cols, wave_data = self.wave_analyzer.analyze_with_perspective_correction(
                 gray, points,
                 contrast_factor=self.contrast_var.get(),
@@ -686,7 +704,8 @@ Ctrl+Z    - 还原配置
                 max_blocks=self.max_block_count_var.get(),
                 sensitivity=self.sensitivity_var.get(),
                 border_margin=self.border_margin_var.get(),
-                split_mode=self.split_settings.mode
+                split_mode=self.split_settings.mode,
+                enable_directional_enhancement=self.split_settings.enable_directional_enhancement  # 新增参数
             )
 
             # 设置推荐参数
@@ -700,8 +719,9 @@ Ctrl+Z    - 还原配置
             self._update_preview()
 
             mode_name = "智能波峰" if self.split_settings.mode == self.settings.SPLIT_MODE_WAVE_BASED else "透视矫正"
+            enhancement_status = "方向增强" if self.split_settings.enable_directional_enhancement else "基础检测"
             margin = self.border_margin_var.get()
-            self.status_var.set(f"{mode_name}参数推荐: {rows}行x{cols}列 (边距:{margin}px)")
+            self.status_var.set(f"{mode_name}参数推荐: {rows}行x{cols}列 (边距:{margin}px, {enhancement_status})")
             self._update_status_info()
 
         except Exception as e:
@@ -1044,3 +1064,35 @@ Ctrl+Z    - 还原配置
         self.pan_offset_y = 0
         self._display_image()
         self.status_var.set("已重置缩放")
+
+    def _toggle_directional_enhancement(self) -> None:
+        """切换方向增强功能"""
+        self.split_settings.enable_directional_enhancement = self.directional_enhancement_var.get()
+
+        # 如果当前有选中区域且启用了自动推荐，重新分析
+        if self.selected_polygon_idx != -1 and self.auto_recommend_var.get():
+            self._recommend_params()
+
+        status = "启用" if self.split_settings.enable_directional_enhancement else "禁用"
+        self.status_var.set(f"方向增强功能已{status}")
+
+    def _show_enhancement_help(self) -> None:
+        """显示方向增强帮助信息"""
+        help_text = """方向增强功能说明：
+
+    启用时：
+    • 使用定向形态学操作增强水平和垂直线条
+    • 可能提高线条检测的准确性
+    • 但在某些图像上可能产生过度增强
+
+    禁用时：
+    • 使用基础的边缘检测
+    • 处理速度更快
+    • 对复杂纹理图像可能效果更好
+
+    建议：
+    • 对于清晰的网格图像，可以尝试启用
+    • 对于复杂背景的图像，建议禁用
+    • 可以切换对比效果后选择最佳设置
+    """
+        messagebox.showinfo("方向增强功能说明", help_text)

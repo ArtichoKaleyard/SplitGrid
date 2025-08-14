@@ -6,7 +6,7 @@ from scipy.signal import find_peaks
 
 
 class WaveAnalyzer:
-    """波形分析器 - 修复版，严格执行边界区域排除"""
+    """波形分析器 - 支持关闭方向增强功能"""
 
     def __init__(self):
         self.debug_mode = False
@@ -24,9 +24,11 @@ class WaveAnalyzer:
                                             max_blocks: int = 100,
                                             sensitivity: float = 0.5,
                                             border_margin: int = 10,
-                                            split_mode: str = "uniform") -> Tuple[int, int, Optional[dict]]:
+                                            split_mode: str = "uniform",
+                                            enable_directional_enhancement: bool = False) -> Tuple[
+        int, int, Optional[dict]]:
         """
-        改进的波形分析算法，严格执行边界区域排除
+        改进的波形分析算法，修正投影方向问题
         """
         try:
             # 1. 透视矫正
@@ -41,30 +43,57 @@ class WaveAnalyzer:
             # 2. 预处理
             processed_img = self.preprocess_for_wave_analysis(corrected_img, contrast_factor)
 
-            # 3. 应用定向形态学操作
-            h_enhanced, v_enhanced = self.apply_directional_morphology(processed_img)
+            # 3. 根据设置选择处理方式
+            if enable_directional_enhancement:
+                print("使用定向形态学增强")
+                h_enhanced, v_enhanced = self.apply_directional_morphology(processed_img)
+                # 计算投影（边缘检测结果，白色边缘应该产生峰值）
+                h_proj = np.sum(h_enhanced, axis=1)  # 水平投影
+                v_proj = np.sum(v_enhanced, axis=0)  # 垂直投影
+            else:
+                print("跳过定向形态学增强，直接使用图像投影")
+                # 直接对预处理后的图像计算投影
+                h_proj = np.sum(processed_img, axis=1)  # 水平投影（对每行求和）
+                v_proj = np.sum(processed_img, axis=0)  # 垂直投影（对每列求和）
 
-            # 4. 计算完整投影
-            h_proj = np.sum(h_enhanced, axis=1)  # 水平投影
-            v_proj = np.sum(v_enhanced, axis=0)  # 垂直投影
+                # 关键修正：判断图像特征来决定是否需要反转
+                # 如果网格线是亮色（白色），则不需要反转
+                # 如果网格线是暗色（黑色），则需要反转
+                mean_intensity = np.mean(processed_img)
 
-            # 5. 归一化和平滑
+                # 检测投影的变化模式
+                h_variation = np.std(h_proj)
+                v_variation = np.std(v_proj)
+
+                # 如果投影变化很小，可能需要反转
+                if h_variation < mean_intensity * 0.1:  # 变化太小，可能需要反转
+                    print("检测到水平投影变化较小，尝试反转")
+                    h_proj = np.max(h_proj) - h_proj
+
+                if v_variation < mean_intensity * 0.1:  # 变化太小，可能需要反转
+                    print("检测到垂直投影变化较小，尝试反转")
+                    v_proj = np.max(v_proj) - v_proj
+
+                # 为了调试显示的一致性，设置增强图像为预处理图像
+                h_enhanced = processed_img
+                v_enhanced = processed_img
+
+            # 4. 归一化和平滑
             h_proj_smooth = self.normalize_and_smooth_projection(h_proj)
             v_proj_smooth = self.normalize_and_smooth_projection(v_proj)
 
-            # 6. 波峰检测
+            # 5. 波峰检测
             h_peaks = self.detect_peaks_with_position(h_proj_smooth, sensitivity)
             v_peaks = self.detect_peaks_with_position(v_proj_smooth, sensitivity)
 
-            # 7. 严格边界过滤 - 修复：完全排除边界区域内的波峰
+            # 6. 严格边界过滤
             h_internal_peaks, h_boundary_peaks = self.strict_boundary_filter(
                 h_peaks, len(h_proj_smooth), border_margin)
             v_internal_peaks, v_boundary_peaks = self.strict_boundary_filter(
                 v_peaks, len(v_proj_smooth), border_margin)
 
-            # 8. 根据分割模式处理结果
+            # 7. 根据分割模式处理结果
             if split_mode == "wave_based":
-                # 基于波峰位置的智能分割
                 rows = len(h_internal_peaks) + 1
                 cols = len(v_internal_peaks) + 1
 
@@ -81,18 +110,13 @@ class WaveAnalyzer:
                     'inverse_matrix': inverse_matrix.tolist() if inverse_matrix is not None else None
                 }
             else:
-                # 修复：传统均匀分割也应该使用正确的计算方式
-                # 内部网格线数 + 1 = 区块数，而不是直接使用峰值总数
                 rows = len(h_internal_peaks) + 1
                 cols = len(v_internal_peaks) + 1
-
-                # 应用最小最大区块数限制
                 rows = max(min_blocks, min(max_blocks, rows))
                 cols = max(min_blocks, min(max_blocks, cols))
-
                 wave_data = None
 
-            # 9. 调试显示
+            # 8. 调试显示
             if self.debug_mode and self.debug_callback:
                 self.debug_callback(
                     h_proj_smooth, v_proj_smooth,
@@ -100,8 +124,9 @@ class WaveAnalyzer:
                     h_boundary_peaks, v_boundary_peaks,
                     corrected_img, h_enhanced, v_enhanced, wave_data, border_margin)
 
-            print(f"波形分析结果 ({split_mode}模式):")
-            print(f"  边界设置: {border_margin}像素边距 (严格执行)")
+            enhancement_status = "启用" if enable_directional_enhancement else "禁用"
+            print(f"波形分析结果 ({split_mode}模式, 方向增强: {enhancement_status}):")
+            print(f"  边界设置: {border_margin}像素边距")
             print(f"  水平方向: {len(h_internal_peaks)}条内部网格线, {len(h_boundary_peaks)}条边界线")
             print(f"  垂直方向: {len(v_internal_peaks)}条内部网格线, {len(v_boundary_peaks)}条边界线")
             print(f"  推荐: {rows}行 x {cols}列")
@@ -113,6 +138,22 @@ class WaveAnalyzer:
             import traceback
             traceback.print_exc()
             return min_blocks, min_blocks, None
+
+    def apply_directional_morphology(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """应用定向形态学操作"""
+        edges = cv2.Canny(img, 50, 150)
+
+        # 创建定向形态学核
+        h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
+                                             (1, max(1, img.shape[0] // 20)))
+        v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
+                                             (max(1, img.shape[1] // 20), 1))
+
+        # 应用形态学操作
+        h_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, h_kernel)
+        v_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, v_kernel)
+
+        return h_enhanced, v_enhanced
 
     def strict_boundary_filter(self, all_peaks: List[Dict],
                                signal_length: int,
@@ -274,22 +315,6 @@ class WaveAnalyzer:
         img = clahe.apply(img)
 
         return img
-
-    def apply_directional_morphology(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """应用定向形态学操作"""
-        edges = cv2.Canny(img, 50, 150)
-
-        # 创建定向形态学核
-        h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
-                                             (1, max(1, img.shape[0] // 20)))
-        v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
-                                             (max(1, img.shape[1] // 20), 1))
-
-        # 应用形态学操作
-        h_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, h_kernel)
-        v_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, v_kernel)
-
-        return h_enhanced, v_enhanced
 
     def normalize_and_smooth_projection(self, projection: np.ndarray) -> np.ndarray:
         """归一化和平滑投影数据"""
