@@ -17,11 +17,11 @@ class AppSettings:
         self.default_min_block_count = 2
         self.default_max_block_count = 100
         self.default_sensitivity = 0.5
-        self.default_border_percent = 0.02
+        self.default_border_margin = 10  # 修改：统一边距像素值，不再使用百分比
 
         # 界面设置
         self.window_geometry = "1400x900"
-        self.control_panel_width = 300
+        self.control_panel_width = 250  # 修改：减少面板宽度，提高紧凑性
 
         # 缩放设置
         self.min_zoom = 0.1

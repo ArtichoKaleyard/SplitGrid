@@ -6,7 +6,7 @@ from scipy.signal import find_peaks
 
 
 class WaveAnalyzer:
-    """波形分析器 - 修复版，正确处理边界检测和内部网格线计算"""
+    """波形分析器 - 修复版，严格执行边界区域排除"""
 
     def __init__(self):
         self.debug_mode = False
@@ -23,9 +23,10 @@ class WaveAnalyzer:
                                             min_blocks: int = 2,
                                             max_blocks: int = 100,
                                             sensitivity: float = 0.5,
+                                            border_margin: int = 10,
                                             split_mode: str = "uniform") -> Tuple[int, int, Optional[dict]]:
         """
-        改进的波形分析算法，修复边界检测和内部网格线计算问题
+        改进的波形分析算法，严格执行边界区域排除
         """
         try:
             # 1. 透视矫正
@@ -55,13 +56,13 @@ class WaveAnalyzer:
             h_peaks = self.detect_peaks_with_position(h_proj_smooth, sensitivity)
             v_peaks = self.detect_peaks_with_position(v_proj_smooth, sensitivity)
 
-            # 7. 边界线和内部网格线分离 - 修复边界检测逻辑
-            h_internal_peaks, h_boundary_peaks = self.separate_boundary_and_internal_peaks(
-                h_peaks, len(h_proj_smooth))
-            v_internal_peaks, v_boundary_peaks = self.separate_boundary_and_internal_peaks(
-                v_peaks, len(v_proj_smooth))
+            # 7. 严格边界过滤 - 修复：完全排除边界区域内的波峰
+            h_internal_peaks, h_boundary_peaks = self.strict_boundary_filter(
+                h_peaks, len(h_proj_smooth), border_margin)
+            v_internal_peaks, v_boundary_peaks = self.strict_boundary_filter(
+                v_peaks, len(v_proj_smooth), border_margin)
 
-            # 8. 根据分割模式处理结果 - 修复均匀模式的推荐逻辑
+            # 8. 根据分割模式处理结果
             if split_mode == "wave_based":
                 # 基于波峰位置的智能分割
                 rows = len(h_internal_peaks) + 1
@@ -91,15 +92,16 @@ class WaveAnalyzer:
 
                 wave_data = None
 
-            # 9. 调试显示 - 修复：显示边界检测信息
+            # 9. 调试显示
             if self.debug_mode and self.debug_callback:
                 self.debug_callback(
                     h_proj_smooth, v_proj_smooth,
                     h_internal_peaks, v_internal_peaks,
                     h_boundary_peaks, v_boundary_peaks,
-                    corrected_img, h_enhanced, v_enhanced, wave_data)
+                    corrected_img, h_enhanced, v_enhanced, wave_data, border_margin)
 
             print(f"波形分析结果 ({split_mode}模式):")
+            print(f"  边界设置: {border_margin}像素边距 (严格执行)")
             print(f"  水平方向: {len(h_internal_peaks)}条内部网格线, {len(h_boundary_peaks)}条边界线")
             print(f"  垂直方向: {len(v_internal_peaks)}条内部网格线, {len(v_boundary_peaks)}条边界线")
             print(f"  推荐: {rows}行 x {cols}列")
@@ -111,6 +113,38 @@ class WaveAnalyzer:
             import traceback
             traceback.print_exc()
             return min_blocks, min_blocks, None
+
+    def strict_boundary_filter(self, all_peaks: List[Dict],
+                               signal_length: int,
+                               border_margin: int) -> Tuple[List[Dict], List[Dict]]:
+        """
+        严格的边界过滤器：完全排除边界区域内的波峰
+        """
+        if len(all_peaks) == 0:
+            return [], []
+
+        internal_peaks = []
+        boundary_peaks = []
+
+        print(f"\n=== 严格边界过滤 ===")
+        print(f"信号长度: {signal_length}, 边界边距: {border_margin}像素")
+        print(f"有效内部区域: [{border_margin}, {signal_length - border_margin}]")
+
+        for i, peak in enumerate(all_peaks):
+            center = peak['position']
+
+            # 严格判断：只有完全在内部区域的波峰才被认为是内部网格线
+            if border_margin <= center <= signal_length - border_margin:
+                internal_peaks.append(peak)
+                print(f"  峰值#{i + 1} @{center}: 内部网格线 ✓")
+            else:
+                boundary_peaks.append(peak)
+                print(f"  峰值#{i + 1} @{center}: 边界线 (排除) ✗")
+
+        print(f"过滤结果: {len(internal_peaks)}条内部网格线, {len(boundary_peaks)}条边界线")
+        print(f"===================\n")
+
+        return internal_peaks, boundary_peaks
 
     def apply_perspective_correction_with_matrix(self, gray_img: np.ndarray,
                                                  polygon_points: np.ndarray) -> Tuple[
@@ -164,75 +198,6 @@ class WaveAnalyzer:
             print(f"透视矫正失败: {str(e)}")
             return None, None, None
 
-    def separate_boundary_and_internal_peaks(self, all_peaks: List[Dict],
-                                             signal_length: int) -> Tuple[List[Dict], List[Dict]]:
-        """
-        修复版：基于边界忽略设置和间距分析分离边界线和内部网格线
-        当边界忽略为0%时，只能根据平均间距排除边界
-        """
-        if len(all_peaks) <= 2:
-            # 峰值太少，全部视为内部网格线
-            return all_peaks, []
-
-        # 获取当前的边界忽略百分比设置
-        # 这里从调用链中获取，如果没有则默认为0
-        border_percent = getattr(self, '_current_border_percent', 0.0)
-
-        peak_centers = [peak['position'] for peak in all_peaks]
-        peak_centers.sort()
-
-        boundary_peaks = []
-        internal_peaks = []
-
-        # 修复：当边界忽略为0%时的特殊处理
-        if border_percent == 0.0:
-            # 当边界忽略为0%时，只能根据平均间距来判断边界
-            if len(peak_centers) >= 3:
-                # 计算相邻峰值间的平均间距
-                intervals = [peak_centers[i + 1] - peak_centers[i] for i in range(len(peak_centers) - 1)]
-                avg_interval = np.mean(intervals)
-
-                # 检查边缘峰值是否异常接近边界（小于平均间距的一半）
-                edge_threshold = avg_interval * 0.5
-
-                for peak in all_peaks:
-                    center = peak['position']
-                    is_edge_boundary = False
-
-                    # 检查是否过于接近边缘
-                    if center < edge_threshold or center > signal_length - edge_threshold:
-                        is_edge_boundary = True
-                        print(f"峰值@{center}被识别为边界峰值（基于平均间距: {avg_interval:.1f}）")
-
-                    if is_edge_boundary:
-                        boundary_peaks.append(peak)
-                    else:
-                        internal_peaks.append(peak)
-            else:
-                # 峰值数量少于3个，全部视为内部网格线
-                internal_peaks = all_peaks
-        else:
-            # 当边界忽略不为0%时，使用边界阈值判断
-            boundary_threshold = signal_length * border_percent
-
-            for peak in all_peaks:
-                center = peak['position']
-                is_boundary = False
-
-                # 检查是否在边缘区域
-                if center < boundary_threshold or center > signal_length - boundary_threshold:
-                    is_boundary = True
-                    print(f"峰值@{center}被识别为边界峰值（边界阈值: {boundary_threshold:.1f}）")
-
-                if is_boundary:
-                    boundary_peaks.append(peak)
-                else:
-                    internal_peaks.append(peak)
-
-        print(
-            f"边界分离结果（边界忽略: {border_percent * 100:.1f}%）: {len(internal_peaks)}条内部网格线, {len(boundary_peaks)}条边界线")
-        return internal_peaks, boundary_peaks
-
     def detect_peaks_with_position(self, signal: np.ndarray, sensitivity: float) -> List[Dict]:
         """
         检测波峰并返回详细位置信息
@@ -271,6 +236,7 @@ class WaveAnalyzer:
                 'width': int(end_pos - start_pos)
             })
 
+        print(f"检测到 {len(peak_data)} 个波峰: {[p['position'] for p in peak_data]}")
         return peak_data
 
     def order_quadrilateral_points(self, points: np.ndarray) -> np.ndarray:
