@@ -477,7 +477,7 @@ class MatrixSplitTool:
             self.update_preview()
 
     def recommend_params(self) -> None:
-        """基于颜色分布分析推荐分割参数"""
+        """基于透视矫正和定向形态学的参数推荐"""
         if self.selected_polygon_idx == -1 or self.current_image is None:
             self.status_var.set("请先选择一个区域")
             return
@@ -495,49 +495,352 @@ class MatrixSplitTool:
             mask = np.zeros(self.current_image.shape[:2], dtype=np.uint8)
             cv2.fillPoly(mask, [points], 255)
 
-            # 计算多边形的边界框
-            x, y, w, h = cv2.boundingRect(points)
-
             # 提取多边形内部的图像
             masked_image = cv2.bitwise_and(self.current_image, self.current_image, mask=mask)
-            roi = masked_image[y:y+h, x:x+w]
-
-            # 缩小边界，忽略边框附近的干扰
-            border_percent = self.border_percent_var.get()
-            inner_x = int(w * border_percent)
-            inner_y = int(h * border_percent)
-            inner_w = int(w * (1 - 2 * border_percent))
-            inner_h = int(h * (1 - 2 * border_percent))
-
-            # 确保内部区域至少有1个像素
-            inner_w = max(1, inner_w)
-            inner_h = max(1, inner_h)
-
-            inner_roi = roi[inner_y:inner_y+inner_h, inner_x:inner_x+inner_w]
 
             # 转为灰度图
-            gray = cv2.cvtColor(inner_roi, cv2.COLOR_BGR2GRAY)
+            gray = cv2.cvtColor(masked_image, cv2.COLOR_BGR2GRAY)
 
-            # 通过波形分析推荐行列数
-            rows, cols = self.analyze_waves(gray)
+            # 使用改进的波形分析
+            rows, cols = self.analyze_waves_with_perspective_correction(gray, points)
 
-            # 设置推荐参数，确保不超过最大区块数
-            max_blocks = self.max_block_count_var.get()
-            rows = min(rows, max_blocks)
-            cols = min(cols, max_blocks)
-
+            # 设置推荐参数
             self.rows_var.set(rows)
             self.cols_var.set(cols)
 
             # 更新预览
             self.update_preview()
-            self.status_var.set(f"参数推荐: {rows}行 x {cols}列")
+            self.status_var.set(f"透视矫正参数推荐: {rows}行 x {cols}列")
 
         except Exception as e:
             self.status_var.set(f"参数推荐失败: {str(e)}")
             print(f"参数推荐错误: {str(e)}")
             import traceback
             traceback.print_exc()
+
+    def analyze_waves_with_perspective_correction(self, gray_img: np.ndarray, polygon_points: np.ndarray) -> Tuple[
+        int, int]:
+        """
+        改进的波形分析算法，首先进行透视矫正，将倾斜四边形拉伸为标准矩形
+        """
+        # 获取当前控制参数
+        contrast_factor = self.contrast_var.get()
+        min_blocks = self.min_block_count_var.get()
+        max_blocks = self.max_block_count_var.get()
+        sensitivity = self.sensitivity_var.get()
+
+        try:
+            # 1. 首先进行透视矫正，将倾斜四边形变换为标准矩形
+            corrected_img = self.apply_perspective_correction(gray_img, polygon_points)
+
+            if corrected_img is None or corrected_img.size == 0:
+                print("透视矫正失败，使用原始图像")
+                corrected_img = gray_img
+
+            # 2. 对矫正后的图像进行预处理
+            processed_img = self.preprocess_for_wave_analysis(corrected_img, contrast_factor)
+
+            # 3. 进行定向形态学操作，增强水平和垂直线条
+            h_enhanced, v_enhanced = self.apply_directional_morphology(processed_img)
+
+            # 4. 计算投影
+            h_proj = np.sum(h_enhanced, axis=1)  # 水平投影
+            v_proj = np.sum(v_enhanced, axis=0)  # 垂直投影
+
+            # 5. 归一化和平滑投影数据
+            h_proj_smooth = self.normalize_and_smooth_projection(h_proj)
+            v_proj_smooth = self.normalize_and_smooth_projection(v_proj)
+
+            # 6. 自适应阈值计算
+            h_threshold = self.calculate_adaptive_threshold(h_proj_smooth, sensitivity)
+            v_threshold = self.calculate_adaptive_threshold(v_proj_smooth, sensitivity)
+
+            # 7. 识别波形
+            h_waves = self.identify_waves_improved(h_proj_smooth, h_threshold)
+            v_waves = self.identify_waves_improved(v_proj_smooth, v_threshold)
+
+            # 8. 如果启用了调试模式，显示分析结果
+            if self.debug_mode:
+                self.show_debug_waves_enhanced(h_proj_smooth, v_proj_smooth, h_waves, v_waves,
+                                               h_threshold, v_threshold, corrected_img, h_enhanced, v_enhanced)
+
+            # 9. 确定最终的行列数
+            rows = len(h_waves)
+            cols = len(v_waves)
+
+            # 确保结果在合理范围内
+            rows = max(min_blocks, min(max_blocks, rows))
+            cols = max(min_blocks, min(max_blocks, cols))
+
+            print(f"透视矫正后波形分析结果: 水平波={len(h_waves)}, 垂直波={len(v_waves)}")
+            print(f"推荐: {rows}行 x {cols}列")
+
+            return rows, cols
+
+        except Exception as e:
+            print(f"波形分析出错: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            return min_blocks, min_blocks
+
+    def apply_perspective_correction(self, gray_img: np.ndarray, polygon_points: np.ndarray) -> Optional[np.ndarray]:
+        """
+        应用透视矫正，将倾斜的四边形区域拉伸为标准矩形
+        """
+        try:
+            # 确保多边形点的格式正确
+            if len(polygon_points) != 4:
+                return None
+
+            # 对四边形点进行排序，确保正确的顺序
+            ordered_points = self.order_quadrilateral_points(polygon_points)
+
+            # 计算目标矩形的尺寸
+            # 使用四边形对边的平均长度作为矩形的宽度和高度
+            width1 = np.linalg.norm(ordered_points[0] - ordered_points[1])
+            width2 = np.linalg.norm(ordered_points[2] - ordered_points[3])
+            height1 = np.linalg.norm(ordered_points[1] - ordered_points[2])
+            height2 = np.linalg.norm(ordered_points[3] - ordered_points[0])
+
+            target_width = int((width1 + width2) / 2)
+            target_height = int((height1 + height2) / 2)
+
+            # 确保尺寸至少为1
+            target_width = max(1, target_width)
+            target_height = max(1, target_height)
+
+            # 定义目标矩形的四个顶点
+            dst_points = np.array([
+                [0, 0],  # 左上
+                [target_width - 1, 0],  # 右上
+                [target_width - 1, target_height - 1],  # 右下
+                [0, target_height - 1]  # 左下
+            ], dtype=np.float32)
+
+            # 源点
+            src_points = ordered_points.astype(np.float32)
+
+            # 计算透视变换矩阵
+            perspective_matrix = cv2.getPerspectiveTransform(src_points, dst_points)
+
+            # 应用透视变换
+            corrected = cv2.warpPerspective(gray_img, perspective_matrix, (target_width, target_height))
+
+            return corrected
+
+        except Exception as e:
+            print(f"透视矫正失败: {str(e)}")
+            return None
+
+    def order_quadrilateral_points(self, points: np.ndarray) -> np.ndarray:
+        """
+        对四边形的点进行排序，确保按照左上、右上、右下、左下的顺序
+        """
+        # 计算质心
+        center = np.mean(points, axis=0)
+
+        # 计算每个点相对于质心的角度
+        angles = np.arctan2(points[:, 1] - center[1], points[:, 0] - center[0])
+
+        # 按角度排序
+        sorted_indices = np.argsort(angles)
+        sorted_points = points[sorted_indices]
+
+        # 找到最左上的点作为起始点
+        # 最左上的点是x+y最小的点
+        sums = sorted_points[:, 0] + sorted_points[:, 1]
+        start_idx = np.argmin(sums)
+
+        # 重新排列，使左上角点在第一位
+        ordered_points = np.roll(sorted_points, -start_idx, axis=0)
+
+        return ordered_points
+
+    def preprocess_for_wave_analysis(self, img: np.ndarray, contrast_factor: float) -> np.ndarray:
+        """
+        为波形分析预处理图像
+        """
+        # 1. 对比度增强
+        if contrast_factor != 1.0:
+            img = self.adjust_contrast(img, contrast_factor)
+
+        # 2. 高斯模糊去噪
+        img = cv2.GaussianBlur(img, (3, 3), 0)
+
+        # 3. 自适应直方图均衡化，增强局部对比度
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        img = clahe.apply(img)
+
+        return img
+
+    def apply_directional_morphology(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        应用定向形态学操作，分别增强水平和垂直方向的线条
+        """
+        # 边缘检测
+        edges = cv2.Canny(img, 50, 150)
+
+        # 创建定向形态学核
+        # 水平方向核 - 用于检测垂直边缘（行分割线）
+        h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(1, img.shape[0] // 20)))
+
+        # 垂直方向核 - 用于检测水平边缘（列分割线）
+        v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(1, img.shape[1] // 20), 1))
+
+        # 应用形态学操作
+        # 对于水平投影，我们需要检测垂直方向的边缘
+        h_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, h_kernel)
+
+        # 对于垂直投影，我们需要检测水平方向的边缘
+        v_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, v_kernel)
+
+        return h_enhanced, v_enhanced
+
+    def normalize_and_smooth_projection(self, projection: np.ndarray) -> np.ndarray:
+        """
+        归一化和平滑投影数据
+        """
+        # 归一化
+        if np.max(projection) > 0:
+            projection = projection / np.max(projection)
+
+        # 应用更强的平滑
+        kernel_size = max(3, len(projection) // 50)
+        if kernel_size % 2 == 0:  # 确保核大小为奇数
+            kernel_size += 1
+
+        projection = cv2.GaussianBlur(projection.reshape(-1, 1), (1, kernel_size), 0).flatten()
+
+        return projection
+
+    def calculate_adaptive_threshold(self, projection: np.ndarray, sensitivity: float) -> float:
+        """
+        计算自适应阈值
+        """
+        # 使用中位数而不是平均值，更robust
+        median_value = np.median(projection)
+        std_value = np.std(projection)
+
+        # 自适应阈值
+        threshold = median_value + std_value * sensitivity * 2
+
+        return threshold
+
+    def identify_waves_improved(self, signal: np.ndarray, threshold: float) -> List[Tuple[int, int]]:
+        """
+        改进的波形识别算法
+        """
+        waves = []
+        in_wave = False
+        wave_start = 0
+
+        # 动态计算最小波宽度
+        min_wave_width = max(2, len(signal) // 100)
+
+        # 使用滞后比较，避免在阈值附近的噪声
+        high_threshold = threshold * 1.1
+        low_threshold = threshold * 0.9
+
+        for i in range(len(signal)):
+            if not in_wave and signal[i] > high_threshold:
+                # 开始新波
+                in_wave = True
+                wave_start = i
+            elif in_wave and signal[i] < low_threshold:
+                # 结束当前波
+                in_wave = False
+                if i - wave_start >= min_wave_width:
+                    waves.append((wave_start, i))
+
+        # 处理最后一个波
+        if in_wave and len(signal) - wave_start >= min_wave_width:
+            waves.append((wave_start, len(signal)))
+
+        # 合并过近的波
+        if len(waves) > 1:
+            merged_waves = [waves[0]]
+            min_gap = max(2, len(signal) // 100)
+
+            for i in range(1, len(waves)):
+                current_start, current_end = waves[i]
+                prev_start, prev_end = merged_waves[-1]
+
+                if current_start - prev_end < min_gap:
+                    # 合并波形
+                    merged_waves[-1] = (prev_start, current_end)
+                else:
+                    merged_waves.append((current_start, current_end))
+
+            waves = merged_waves
+
+        return waves
+
+    def show_debug_waves_enhanced(self, h_proj: np.ndarray, v_proj: np.ndarray,
+                                  h_waves: List[Tuple[int, int]], v_waves: List[Tuple[int, int]],
+                                  h_threshold: float, v_threshold: float,
+                                  corrected_img: np.ndarray, h_enhanced: np.ndarray, v_enhanced: np.ndarray) -> None:
+        """
+        增强的调试显示，包含透视矫正后的图像和形态学处理结果
+        """
+        if not self.debug_mode or self.debug_window is None:
+            return
+
+        self.debug_window.deiconify()
+
+        # 清除旧图并重新布局
+        self.debug_fig.clear()
+
+        # 创建2x3的子图布局
+        # 第一行：原始矫正图像、水平增强、垂直增强
+        ax1 = self.debug_fig.add_subplot(2, 3, 1)
+        ax2 = self.debug_fig.add_subplot(2, 3, 2)
+        ax3 = self.debug_fig.add_subplot(2, 3, 3)
+
+        # 第二行：水平投影、垂直投影
+        ax4 = self.debug_fig.add_subplot(2, 3, 4)
+        ax5 = self.debug_fig.add_subplot(2, 3, 5)
+
+        # 显示图像
+        ax1.imshow(corrected_img, cmap='gray')
+        ax1.set_title('透视矫正后图像')
+        ax1.axis('off')
+
+        ax2.imshow(h_enhanced, cmap='gray')
+        ax2.set_title('水平方向增强')
+        ax2.axis('off')
+
+        ax3.imshow(v_enhanced, cmap='gray')
+        ax3.set_title('垂直方向增强')
+        ax3.axis('off')
+
+        # 绘制投影和波形
+        x_range = np.arange(len(h_proj))
+        ax4.plot(x_range, h_proj)
+        ax4.axhline(y=h_threshold, color='r', linestyle='--', alpha=0.7, label="阈值线")
+
+        for i, (start, end) in enumerate(h_waves):
+            ax4.axvspan(start, end, color='green', alpha=0.3)
+            ax4.text((start + end) / 2, max(h_proj) * 0.9, f"H{i + 1}",
+                     horizontalalignment='center', color='green', fontsize=8)
+
+        ax4.set_title(f"水平投影 ({len(h_waves)}个波)")
+        ax4.legend()
+
+        x_range = np.arange(len(v_proj))
+        ax5.plot(x_range, v_proj)
+        ax5.axhline(y=v_threshold, color='r', linestyle='--', alpha=0.7, label="阈值线")
+
+        for i, (start, end) in enumerate(v_waves):
+            ax5.axvspan(start, end, color='blue', alpha=0.3)
+            ax5.text((start + end) / 2, max(v_proj) * 0.9, f"V{i + 1}",
+                     horizontalalignment='center', color='blue', fontsize=8)
+
+        ax5.set_title(f"垂直投影 ({len(v_waves)}个波)")
+        ax5.legend()
+
+        # 调整布局
+        self.debug_fig.tight_layout()
+        self.debug_canvas.draw()
 
     def adjust_contrast(self, img: np.ndarray, factor: float) -> np.ndarray:
         """调整图像对比度"""
