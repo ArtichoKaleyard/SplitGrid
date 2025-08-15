@@ -13,7 +13,7 @@ class AppSettings:
         self.default_line_thickness = 2
 
         # 自动推荐参数默认值
-        self.default_contrast = 1.0
+        self.default_contrast = 0.3
         self.default_min_block_count = 2
         self.default_max_block_count = 100
         self.default_sensitivity = 0.5

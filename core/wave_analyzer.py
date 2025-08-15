@@ -6,7 +6,7 @@ from scipy.signal import find_peaks
 
 
 class WaveAnalyzer:
-    """波形分析器 - 支持关闭方向增强功能"""
+    """波形分析器 - 修复方向增强的像素值处理"""
 
     def __init__(self):
         self.debug_mode = False
@@ -28,7 +28,7 @@ class WaveAnalyzer:
                                             enable_directional_enhancement: bool = False) -> Tuple[
         int, int, Optional[dict]]:
         """
-        改进的波形分析算法，修正方向增强和投影方向问题
+        修复版：统一投影计算逻辑，不管是否启用方向增强都使用一致的处理
         """
         try:
             # 1. 透视矫正
@@ -47,14 +47,17 @@ class WaveAnalyzer:
             if enable_directional_enhancement:
                 print("使用定向形态学增强")
                 h_enhanced, v_enhanced = self.apply_directional_morphology_fixed(processed_img)
-                # **修复：对于形态学增强的结果，白色线条应该产生峰值**
+
+                # **修复：方向增强后直接计算投影，不做额外反转**
+                # 形态学操作产生的是二值图像，白色(255)表示检测到的线条
                 h_proj = np.sum(h_enhanced, axis=1)  # 水平投影
                 v_proj = np.sum(v_enhanced, axis=0)  # 垂直投影
-                print("方向增强模式：边缘检测结果，白色线条产生峰值")
+                print("方向增强模式：使用形态学增强结果直接投影")
+
             else:
-                print("跳过定向形态学增强，直接使用图像投影")
-                # **修复：对于原始图像，需要判断网格线特征**
-                h_proj, v_proj, is_inverted = self.calculate_smart_projection(processed_img)
+                print("跳过定向形态学增强，使用智能投影分析")
+                # **修复：智能投影分析，自动判断网格线类型**
+                h_proj, v_proj = self.calculate_smart_projection_unified(processed_img)
 
                 # 为了调试显示的一致性，设置增强图像为预处理图像
                 h_enhanced = processed_img
@@ -104,7 +107,8 @@ class WaveAnalyzer:
                     h_proj_smooth, v_proj_smooth,
                     h_internal_peaks, v_internal_peaks,
                     h_boundary_peaks, v_boundary_peaks,
-                    corrected_img, h_enhanced, v_enhanced, wave_data, border_margin)
+                    corrected_img, h_enhanced, v_enhanced,
+                    wave_data, border_margin, sensitivity)
 
             enhancement_status = "启用" if enable_directional_enhancement else "禁用"
             print(f"波形分析结果 ({split_mode}模式, 方向增强: {enhancement_status}):")
@@ -122,8 +126,11 @@ class WaveAnalyzer:
             return min_blocks, min_blocks, None
 
     def apply_directional_morphology_fixed(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """修复版：应用定向形态学操作，确保正确处理像素值"""
-        # 边缘检测
+        """
+        修复版：应用定向形态学操作，不反转像素值
+        返回的图像中白色(255)表示检测到的线条
+        """
+        # 边缘检测 - 产生白色边缘，黑色背景
         edges = cv2.Canny(img, 50, 150)
 
         # 创建定向形态学核
@@ -136,61 +143,39 @@ class WaveAnalyzer:
         h_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, h_kernel)
         v_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, v_kernel)
 
-        # **修复：确保增强结果是正确的**
-        # edges已经是二值图像，255表示边缘（白色），0表示背景（黑色）
-        # 形态学操作后仍然保持这个特性
-
-        print(f"方向增强结果 - H增强范围: [{np.min(h_enhanced)}, {np.max(h_enhanced)}]")
-        print(f"方向增强结果 - V增强范围: [{np.min(v_enhanced)}, {np.max(v_enhanced)}]")
+        # **不进行像素值反转，保持白色线条(255)，黑色背景(0)**
+        print(f"方向增强结果 - H增强范围: [{np.min(h_enhanced)}, {np.max(h_enhanced)}] (白色=线条)")
+        print(f"方向增强结果 - V增强范围: [{np.min(v_enhanced)}, {np.max(v_enhanced)}] (白色=线条)")
 
         return h_enhanced, v_enhanced
 
-    def calculate_smart_projection(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray, bool]:
+    def calculate_smart_projection_unified(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """
-        智能计算投影，自动判断是否需要反转
-        返回: (h_proj, v_proj, is_inverted)
+        统一的智能投影计算，确保与方向增强模式的投影逻辑一致
         """
-        # 原始投影
-        h_proj_orig = np.sum(img, axis=1)  # 水平投影（对每行求和）
-        v_proj_orig = np.sum(img, axis=0)  # 垂直投影（对每列求和）
+        # 原始投影 - 亮像素会产生更大的投影值
+        h_proj_orig = np.sum(img, axis=1)  # 水平投影
+        v_proj_orig = np.sum(img, axis=0)  # 垂直投影
 
-        # 反转投影
+        # 反转投影 - 暗像素会产生更大的投影值
         max_val = np.max(img)
         img_inverted = max_val - img
         h_proj_inv = np.sum(img_inverted, axis=1)
         v_proj_inv = np.sum(img_inverted, axis=0)
 
-        # 分析哪种投影的变化更明显
+        # 分析哪种投影的变化更明显（峰值更突出）
         h_var_orig = np.var(h_proj_orig)
         h_var_inv = np.var(h_proj_inv)
         v_var_orig = np.var(v_proj_orig)
         v_var_inv = np.var(v_proj_inv)
 
         # 选择变化更明显的投影
-        use_inverted = (h_var_inv + v_var_inv) > (h_var_orig + v_var_orig)
-
-        if use_inverted:
-            print("检测到暗色网格线，使用反转投影")
-            return h_proj_inv, v_proj_inv, True
+        if (h_var_inv + v_var_inv) > (h_var_orig + v_var_orig):
+            print("检测到暗色网格线，使用反转投影（暗线产生峰值）")
+            return h_proj_inv, v_proj_inv
         else:
-            print("检测到亮色网格线，使用原始投影")
-            return h_proj_orig, v_proj_orig, False
-
-    def apply_directional_morphology(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """应用定向形态学操作"""
-        edges = cv2.Canny(img, 50, 150)
-
-        # 创建定向形态学核
-        h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
-                                             (1, max(1, img.shape[0] // 20)))
-        v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
-                                             (max(1, img.shape[1] // 20), 1))
-
-        # 应用形态学操作
-        h_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, h_kernel)
-        v_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, v_kernel)
-
-        return h_enhanced, v_enhanced
+            print("检测到亮色网格线，使用原始投影（亮线产生峰值）")
+            return h_proj_orig, v_proj_orig
 
     def strict_boundary_filter(self, all_peaks: List[Dict],
                                signal_length: int,
@@ -294,16 +279,16 @@ class WaveAnalyzer:
             # 获取波峰的详细信息
             height = signal[peak_pos]
 
-            # 计算波峰的起始和结束位置
+            # 计算波峰的起始和结束位置（基于阈值交点）
             start_pos = peak_pos
             end_pos = peak_pos
 
-            # 向左寻找波峰起始
-            while start_pos > 0 and signal[start_pos] > threshold * 0.5:
+            # 向左寻找与阈值的交点
+            while start_pos > 0 and signal[start_pos] > threshold:
                 start_pos -= 1
 
-            # 向右寻找波峰结束
-            while end_pos < len(signal) - 1 and signal[end_pos] > threshold * 0.5:
+            # 向右寻找与阈值的交点
+            while end_pos < len(signal) - 1 and signal[end_pos] > threshold:
                 end_pos += 1
 
             peak_data.append({
@@ -311,9 +296,11 @@ class WaveAnalyzer:
                 'height': float(height),
                 'start': int(start_pos),
                 'end': int(end_pos),
-                'width': int(end_pos - start_pos)
+                'width': int(end_pos - start_pos),
+                'threshold': float(threshold)
             })
 
+        print(f"使用灵敏度 {sensitivity} 计算阈值 {threshold:.3f}")
         print(f"检测到 {len(peak_data)} 个波峰: {[p['position'] for p in peak_data]}")
         return peak_data
 

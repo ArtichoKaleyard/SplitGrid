@@ -866,13 +866,13 @@ class MainWindow:
 
     def _debug_callback(self, h_proj, v_proj, h_internal_peaks, v_internal_peaks,
                         h_boundary_peaks, v_boundary_peaks, corrected_img, h_enhanced, v_enhanced,
-                        wave_data, border_margin):
+                        wave_data, border_margin, sensitivity):
         """调试回调函数"""
         if self.debug_window and self.debug_window.is_visible:
             self.debug_window.display_wave_analysis(
                 h_proj, v_proj, h_internal_peaks, v_internal_peaks,
                 h_boundary_peaks, v_boundary_peaks, corrected_img, h_enhanced, v_enhanced,
-                wave_data, border_margin)
+                wave_data, border_margin, sensitivity)
 
     # 图像显示相关方法
     def _display_image(self) -> None:
