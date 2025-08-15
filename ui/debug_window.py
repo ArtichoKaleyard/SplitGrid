@@ -256,6 +256,13 @@ class DebugWindow:
         ax.axvline(x=border_margin, color='red', linestyle='--', alpha=0.8, linewidth=2)
         ax.axvline(x=len(projection) - border_margin, color='red', linestyle='--', alpha=0.8, linewidth=2)
 
+        # **修复：添加根据灵敏度设定的判定线**
+        if len(internal_peaks) > 0 or len(boundary_peaks) > 0:
+            # 计算阈值（使用与波峰检测相同的方法）
+            threshold = self._calculate_display_threshold(projection, internal_peaks, boundary_peaks)
+            ax.axhline(y=threshold, color='purple', linestyle=':', alpha=0.8,
+                       linewidth=2, label=f'检测阈值 ({threshold:.3f})')
+
         # 标记内部网格线（只有在有效区域内的）
         for i, peak in enumerate(internal_peaks):
             pos = peak['position']
@@ -267,8 +274,9 @@ class DebugWindow:
             ax.axvline(x=pos, color=color, linestyle='-', alpha=0.8, linewidth=2)
             ax.plot(pos, height, 'o', color=color, markersize=8)
 
-            # 标记波峰范围
-            ax.axvspan(start, end, color=color, alpha=0.3)
+            # **修复：只有在有效内部区域的才标记为内部区域**
+            if border_margin <= pos <= len(projection) - border_margin:
+                ax.axvspan(start, end, color=color, alpha=0.3)
 
             # 添加标签
             ax.text(pos, height + max(projection) * 0.05, f'内{i + 1}',
@@ -285,9 +293,7 @@ class DebugWindow:
             ax.axvline(x=pos, color='red', linestyle=':', alpha=0.6, linewidth=1)
             ax.plot(pos, height, 'x', color='red', markersize=8, markeredgewidth=2)
 
-            # 标记波峰范围
-            ax.axvspan(start, end, color='red', alpha=0.15)
-
+            # **修复：边界区域不显示区域标记，只显示排除标记**
             # 添加标签
             ax.text(pos, height + max(projection) * 0.15, f'排除{i + 1}',
                     horizontalalignment='center', color='red', fontsize=7, fontweight='bold')
@@ -302,6 +308,18 @@ class DebugWindow:
         ax.set_ylabel('强度')
         ax.legend(fontsize=8)
         ax.grid(True, alpha=0.3)
+
+    def _calculate_display_threshold(self, projection: np.ndarray,
+                                     internal_peaks: List[Dict],
+                                     boundary_peaks: List[Dict]) -> float:
+        """计算显示用的阈值线"""
+        all_peaks = internal_peaks + boundary_peaks
+        if not all_peaks:
+            return np.median(projection)
+
+        # 取最小的峰值高度作为阈值的近似值
+        min_peak_height = min(peak['height'] for peak in all_peaks)
+        return min_peak_height * 0.9  # 稍微低一点以便可视化
 
     def _plot_detailed_strict_boundary_analysis(self, ax, projection: np.ndarray,
                                                 internal_peaks: List[Dict],

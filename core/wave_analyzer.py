@@ -28,7 +28,7 @@ class WaveAnalyzer:
                                             enable_directional_enhancement: bool = False) -> Tuple[
         int, int, Optional[dict]]:
         """
-        改进的波形分析算法，修正投影方向问题
+        改进的波形分析算法，修正方向增强和投影方向问题
         """
         try:
             # 1. 透视矫正
@@ -46,33 +46,15 @@ class WaveAnalyzer:
             # 3. 根据设置选择处理方式
             if enable_directional_enhancement:
                 print("使用定向形态学增强")
-                h_enhanced, v_enhanced = self.apply_directional_morphology(processed_img)
-                # 计算投影（边缘检测结果，白色边缘应该产生峰值）
+                h_enhanced, v_enhanced = self.apply_directional_morphology_fixed(processed_img)
+                # **修复：对于形态学增强的结果，白色线条应该产生峰值**
                 h_proj = np.sum(h_enhanced, axis=1)  # 水平投影
                 v_proj = np.sum(v_enhanced, axis=0)  # 垂直投影
+                print("方向增强模式：边缘检测结果，白色线条产生峰值")
             else:
                 print("跳过定向形态学增强，直接使用图像投影")
-                # 直接对预处理后的图像计算投影
-                h_proj = np.sum(processed_img, axis=1)  # 水平投影（对每行求和）
-                v_proj = np.sum(processed_img, axis=0)  # 垂直投影（对每列求和）
-
-                # 关键修正：判断图像特征来决定是否需要反转
-                # 如果网格线是亮色（白色），则不需要反转
-                # 如果网格线是暗色（黑色），则需要反转
-                mean_intensity = np.mean(processed_img)
-
-                # 检测投影的变化模式
-                h_variation = np.std(h_proj)
-                v_variation = np.std(v_proj)
-
-                # 如果投影变化很小，可能需要反转
-                if h_variation < mean_intensity * 0.1:  # 变化太小，可能需要反转
-                    print("检测到水平投影变化较小，尝试反转")
-                    h_proj = np.max(h_proj) - h_proj
-
-                if v_variation < mean_intensity * 0.1:  # 变化太小，可能需要反转
-                    print("检测到垂直投影变化较小，尝试反转")
-                    v_proj = np.max(v_proj) - v_proj
+                # **修复：对于原始图像，需要判断网格线特征**
+                h_proj, v_proj, is_inverted = self.calculate_smart_projection(processed_img)
 
                 # 为了调试显示的一致性，设置增强图像为预处理图像
                 h_enhanced = processed_img
@@ -138,6 +120,61 @@ class WaveAnalyzer:
             import traceback
             traceback.print_exc()
             return min_blocks, min_blocks, None
+
+    def apply_directional_morphology_fixed(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """修复版：应用定向形态学操作，确保正确处理像素值"""
+        # 边缘检测
+        edges = cv2.Canny(img, 50, 150)
+
+        # 创建定向形态学核
+        h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
+                                             (1, max(1, img.shape[0] // 20)))
+        v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
+                                             (max(1, img.shape[1] // 20), 1))
+
+        # 应用形态学操作，增强特定方向的线条
+        h_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, h_kernel)
+        v_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, v_kernel)
+
+        # **修复：确保增强结果是正确的**
+        # edges已经是二值图像，255表示边缘（白色），0表示背景（黑色）
+        # 形态学操作后仍然保持这个特性
+
+        print(f"方向增强结果 - H增强范围: [{np.min(h_enhanced)}, {np.max(h_enhanced)}]")
+        print(f"方向增强结果 - V增强范围: [{np.min(v_enhanced)}, {np.max(v_enhanced)}]")
+
+        return h_enhanced, v_enhanced
+
+    def calculate_smart_projection(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray, bool]:
+        """
+        智能计算投影，自动判断是否需要反转
+        返回: (h_proj, v_proj, is_inverted)
+        """
+        # 原始投影
+        h_proj_orig = np.sum(img, axis=1)  # 水平投影（对每行求和）
+        v_proj_orig = np.sum(img, axis=0)  # 垂直投影（对每列求和）
+
+        # 反转投影
+        max_val = np.max(img)
+        img_inverted = max_val - img
+        h_proj_inv = np.sum(img_inverted, axis=1)
+        v_proj_inv = np.sum(img_inverted, axis=0)
+
+        # 分析哪种投影的变化更明显
+        h_var_orig = np.var(h_proj_orig)
+        h_var_inv = np.var(h_proj_inv)
+        v_var_orig = np.var(v_proj_orig)
+        v_var_inv = np.var(v_proj_inv)
+
+        # 选择变化更明显的投影
+        use_inverted = (h_var_inv + v_var_inv) > (h_var_orig + v_var_orig)
+
+        if use_inverted:
+            print("检测到暗色网格线，使用反转投影")
+            return h_proj_inv, v_proj_inv, True
+        else:
+            print("检测到亮色网格线，使用原始投影")
+            return h_proj_orig, v_proj_orig, False
 
     def apply_directional_morphology(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """应用定向形态学操作"""

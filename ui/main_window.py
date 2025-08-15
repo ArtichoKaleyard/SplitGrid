@@ -1148,3 +1148,11 @@ Ctrl+Z    - 还原配置
 开发团队版权所有
 """
         messagebox.showinfo("关于", about_text)
+
+
+    def _auto_show_debug_window(self) -> None:
+        """自动显示调试窗口（仅在debug模式下调用）"""
+        if self.debug_window and not self.debug_window.is_visible:
+            self.debug_window.show()
+            self.status_var.set("调试模式：调试窗口已自动显示")
+
