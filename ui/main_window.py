@@ -65,8 +65,8 @@ class MainWindow:
     def _setup_window(self) -> None:
         """设置主窗口"""
         self.root.title("阵列分割标注工具")
-        self.root.geometry("1400x900")
-        self.root.minsize(1200, 700)
+        self.root.geometry("1600x900")
+        self.root.minsize(1400, 700)
 
     def _create_variables(self) -> None:
         """创建Tkinter变量"""
@@ -86,7 +86,7 @@ class MainWindow:
         # 功能开关
         self.auto_recommend_var = tk.BooleanVar(value=self.split_settings.use_auto_recommend)
         self.split_mode_var = tk.StringVar(value=self.split_settings.mode)
-        self.directional_enhancement_var = tk.BooleanVar(value=self.split_settings.enable_directional_enhancement)  # 新增
+        self.directional_enhancement_var = tk.BooleanVar(value=self.split_settings.enable_directional_enhancement)
 
         # 状态信息
         self.status_var = tk.StringVar(value="就绪")
@@ -109,11 +109,14 @@ class MainWindow:
         self.main_frame = tk.Frame(self.root)
         self.main_frame.pack(fill=tk.BOTH, expand=True)
 
-        # 左侧控制面板
-        self._create_control_panel()
+        # 左侧基础控制面板
+        self._create_basic_control_panel()
 
-        # 右侧图像显示区域
+        # 中间图像显示区域
         self._create_image_panel()
+
+        # 右侧参数设置面板
+        self._create_parameter_panel()
 
     def _create_top_bar(self) -> None:
         """创建顶部菜单栏/状态栏组合"""
@@ -144,19 +147,10 @@ class MainWindow:
         view_menu.add_command(label="上一张图像", command=self._prev_image, accelerator="←")
         view_menu.add_command(label="下一张图像", command=self._next_image, accelerator="→")
 
-        # 工具菜单
+        # 工具菜单 (简化)
         tools_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="工具", menu=tools_menu)
 
-        # 高级参数子菜单
-        advanced_menu = tk.Menu(tools_menu, tearoff=0)
-        tools_menu.add_cascade(label="高级参数", menu=advanced_menu)
-        advanced_menu.add_command(label="调整对比度...", command=self._show_contrast_dialog)
-        advanced_menu.add_command(label="调整灵敏度...", command=self._show_sensitivity_dialog)
-        advanced_menu.add_command(label="设置区块数限制...", command=self._show_block_limits_dialog)
-        advanced_menu.add_command(label="调整边界边距...", command=self._show_border_margin_dialog)
-
-        tools_menu.add_separator()
         if self.debug_mode:
             tools_menu.add_command(label="调试窗口", command=self._toggle_debug_window, accelerator="D")
 
@@ -185,11 +179,11 @@ class MainWindow:
                                           anchor=tk.CENTER, padx=10, font=("Arial", 9))
         self.params_info_label.pack(side=tk.RIGHT)
 
-    def _create_control_panel(self) -> None:
-        """创建优化的控制面板"""
-        self.control_frame = tk.Frame(self.main_frame, width=280, bg="#f0f0f0")
-        self.control_frame.pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=5)
-        self.control_frame.pack_propagate(False)
+    def _create_basic_control_panel(self) -> None:
+        """创建左侧基础控制面板"""
+        self.basic_control_frame = tk.Frame(self.main_frame, width=280, bg="#f0f0f0")
+        self.basic_control_frame.pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=5)
+        self.basic_control_frame.pack_propagate(False)
 
         # 文件导航区域
         self._create_navigation_section()
@@ -197,18 +191,260 @@ class MainWindow:
         # 文件列表
         self._create_file_list_section()
 
-        # 分割模式
-        self._create_split_mode_section()
+        # 基本操作按钮
+        self._create_basic_action_buttons()
 
-        # 主要参数
-        self._create_main_params_section()
+    def _create_parameter_panel(self) -> None:
+        """创建右侧参数设置面板"""
+        self.parameter_frame = tk.Frame(self.main_frame, width=320, bg="#f8f8f8")
+        self.parameter_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=5, pady=5)
+        self.parameter_frame.pack_propagate(False)
 
-        # 操作按钮
-        self._create_action_buttons()
+        # 使用滚动框架
+        self._create_scrollable_parameter_panel()
+
+    def _create_scrollable_parameter_panel(self) -> None:
+        """创建可滚动的参数面板"""
+        # 创建canvas和滚动条
+        canvas = tk.Canvas(self.parameter_frame, bg="#f8f8f8", highlightthickness=0)
+        scrollbar = tk.Scrollbar(self.parameter_frame, orient="vertical", command=canvas.yview)
+        scrollable_frame = tk.Frame(canvas, bg="#f8f8f8")
+
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        # 在滚动框架中添加所有参数控件
+        self._create_all_parameters(scrollable_frame)
+
+        # 绑定鼠标滚轮到canvas
+        def _on_mousewheel(event):
+            canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        def _bind_to_mousewheel(event):
+            canvas.bind_all("<MouseWheel>", _on_mousewheel)
+
+        def _unbind_from_mousewheel(event):
+            canvas.unbind_all("<MouseWheel>")
+
+        canvas.bind('<Enter>', _bind_to_mousewheel)
+        canvas.bind('<Leave>', _unbind_from_mousewheel)
+
+    def _create_all_parameters(self, parent: tk.Widget) -> None:
+        """在右侧面板创建所有参数设置"""
+
+        # 分割模式设置
+        self._create_split_mode_section_right(parent)
+
+        # 基础分割参数
+        self._create_basic_split_params_section(parent)
+
+        # 智能分析参数
+        self._create_smart_analysis_params_section(parent)
+
+        # 高级参数
+        self._create_advanced_params_section(parent)
+
+        # 主要操作按钮
+        self._create_main_action_buttons(parent)
+
+    def _create_split_mode_section_right(self, parent: tk.Widget) -> None:
+        """创建分割模式区域 (右侧)"""
+        mode_frame = tk.LabelFrame(parent, text="分割模式", padx=8, pady=8,
+                                   font=("Arial", 11, "bold"), bg="#f8f8f8")
+        mode_frame.pack(fill=tk.X, pady=(0, 10))
+
+        # 模式选择
+        mode_buttons_frame = tk.Frame(mode_frame, bg="#f8f8f8")
+        mode_buttons_frame.pack(fill=tk.X, pady=(0, 8))
+
+        tk.Radiobutton(mode_buttons_frame, text="均匀分割", variable=self.split_mode_var,
+                       value=self.settings.SPLIT_MODE_UNIFORM, font=("Arial", 10),
+                       command=self._on_split_mode_change, bg="#f8f8f8").pack(anchor=tk.W)
+
+        tk.Radiobutton(mode_buttons_frame, text="智能分割", variable=self.split_mode_var,
+                       value=self.settings.SPLIT_MODE_WAVE_BASED, font=("Arial", 10),
+                       command=self._on_split_mode_change, bg="#f8f8f8").pack(anchor=tk.W, pady=(5, 0))
+
+        # 功能开关
+        options_frame = tk.Frame(mode_frame, bg="#f8f8f8")
+        options_frame.pack(fill=tk.X, pady=(8, 0))
+
+        # 自动推荐
+        auto_frame = tk.Frame(options_frame, bg="#f8f8f8")
+        auto_frame.pack(fill=tk.X, pady=(0, 5))
+
+        tk.Checkbutton(auto_frame, text="自动推荐参数", variable=self.auto_recommend_var,
+                       font=("Arial", 10), command=self._toggle_auto_recommend,
+                       bg="#f8f8f8").pack(side=tk.LEFT)
+
+        tk.Button(auto_frame, text="立即推荐", command=self._recommend_params,
+                  font=("Arial", 9), width=10).pack(side=tk.RIGHT)
+
+        # 方向增强开关
+        enhancement_frame = tk.Frame(options_frame, bg="#f8f8f8")
+        enhancement_frame.pack(fill=tk.X)
+
+        tk.Checkbutton(enhancement_frame, text="启用方向增强",
+                       variable=self.directional_enhancement_var,
+                       font=("Arial", 10),
+                       command=self._toggle_directional_enhancement,
+                       bg="#f8f8f8").pack(side=tk.LEFT)
+
+        tk.Button(enhancement_frame, text="?", command=self._show_enhancement_help,
+                  font=("Arial", 8), width=3).pack(side=tk.RIGHT)
+
+    def _create_basic_split_params_section(self, parent: tk.Widget) -> None:
+        """创建基础分割参数区域"""
+        params_frame = tk.LabelFrame(parent, text="基础分割参数", padx=8, pady=8,
+                                     font=("Arial", 11, "bold"), bg="#f8f8f8")
+        params_frame.pack(fill=tk.X, pady=(0, 10))
+
+        # 行数
+        self._create_param_row_right(params_frame, "行数:", self.rows_var, 1, 50, 1)
+
+        # 列数
+        self._create_param_row_right(params_frame, "列数:", self.cols_var, 1, 50, 1)
+
+        # 间隙
+        self._create_param_row_right(params_frame, "间隙 (%):", self.gap_percent_var, 0, 20, 0.5, is_float=True)
+
+        # 线条粗细
+        self._create_param_row_right(params_frame, "线条粗细:", self.line_thickness_var, 1, 5, 1)
+
+    def _create_smart_analysis_params_section(self, parent: tk.Widget) -> None:
+        """创建智能分析参数区域"""
+        smart_frame = tk.LabelFrame(parent, text="智能分析参数", padx=8, pady=8,
+                                    font=("Arial", 11, "bold"), bg="#f8f8f8")
+        smart_frame.pack(fill=tk.X, pady=(0, 10))
+
+        # 对比度
+        self._create_param_row_right(smart_frame, "对比度:", self.contrast_var, 0.1, 3.0, 0.1, is_float=True)
+
+        # 灵敏度
+        self._create_param_row_right(smart_frame, "灵敏度:", self.sensitivity_var, 0.01, 1.0, 0.01, is_float=True)
+
+        # 边界边距
+        self._create_param_row_right(smart_frame, "边界边距:", self.border_margin_var, 0, 50, 1)
+
+    def _create_advanced_params_section(self, parent: tk.Widget) -> None:
+        """创建高级参数区域"""
+        advanced_frame = tk.LabelFrame(parent, text="高级参数", padx=8, pady=8,
+                                       font=("Arial", 11, "bold"), bg="#f8f8f8")
+        advanced_frame.pack(fill=tk.X, pady=(0, 10))
+
+        # 区块数限制
+        limits_frame = tk.Frame(advanced_frame, bg="#f8f8f8")
+        limits_frame.pack(fill=tk.X, pady=(0, 5))
+
+        tk.Label(limits_frame, text="区块数限制:", font=("Arial", 10, "bold"),
+                 bg="#f8f8f8").pack(anchor=tk.W)
+
+        # 最小区块数
+        self._create_param_row_right(advanced_frame, "最小区块数:", self.min_block_count_var, 1, 50, 1)
+
+        # 最大区块数
+        self._create_param_row_right(advanced_frame, "最大区块数:", self.max_block_count_var, 2, 200, 1)
+
+    def _create_main_action_buttons(self, parent: tk.Widget) -> None:
+        """创建主要操作按钮区域"""
+        action_frame = tk.LabelFrame(parent, text="操作", padx=8, pady=8,
+                                     font=("Arial", 11, "bold"), bg="#f8f8f8")
+        action_frame.pack(fill=tk.X, pady=(10, 0))
+
+        # 主要操作按钮
+        tk.Button(action_frame, text="应用分割 (Enter)", command=self._apply_split,
+                  font=("Arial", 12, "bold"), bg="#4CAF50", fg="white", height=2).pack(fill=tk.X, pady=(0, 8))
+
+        # 次要操作按钮
+        secondary_frame = tk.Frame(action_frame, bg="#f8f8f8")
+        secondary_frame.pack(fill=tk.X)
+
+        tk.Button(secondary_frame, text="还原配置", command=self._restore_config,
+                  font=("Arial", 10), width=14).pack(side=tk.LEFT, padx=(0, 4))
+
+        tk.Button(secondary_frame, text="重置缩放", command=self._reset_zoom,
+                  font=("Arial", 10), width=14).pack(side=tk.RIGHT, padx=(4, 0))
+
+    def _create_param_row_right(self, parent: tk.Widget, label: str, variable: tk.Variable,
+                                min_val: float, max_val: float, increment: float, is_float: bool = False) -> None:
+        """创建参数行 (右侧面板版本)"""
+        row_frame = tk.Frame(parent, bg="#f8f8f8")
+        row_frame.pack(fill=tk.X, pady=5)
+
+        # 标签
+        label_frame = tk.Frame(row_frame, bg="#f8f8f8")
+        label_frame.pack(fill=tk.X)
+
+        tk.Label(label_frame, text=label, font=("Arial", 10), anchor=tk.W,
+                 bg="#f8f8f8").pack(side=tk.LEFT)
+
+        # 当前值显示
+        if is_float:
+            value_label = tk.Label(label_frame, text=f"{variable.get():.2f}",
+                                   font=("Arial", 10, "bold"), fg="#2196F3", bg="#f8f8f8")
+        else:
+            value_label = tk.Label(label_frame, text=f"{variable.get()}",
+                                   font=("Arial", 10, "bold"), fg="#2196F3", bg="#f8f8f8")
+        value_label.pack(side=tk.RIGHT)
+
+        # 控制框架
+        control_frame = tk.Frame(row_frame, bg="#f8f8f8")
+        control_frame.pack(fill=tk.X, pady=(5, 0))
+
+        # 滑动条
+        if is_float:
+            scale = tk.Scale(control_frame, from_=min_val, to=max_val, resolution=increment,
+                             orient=tk.HORIZONTAL, variable=variable, showvalue=0, length=200,
+                             bg="#f8f8f8", highlightthickness=0)
+        else:
+            scale = tk.Scale(control_frame, from_=int(min_val), to=int(max_val), resolution=1,
+                             orient=tk.HORIZONTAL, variable=variable, showvalue=0, length=200,
+                             bg="#f8f8f8", highlightthickness=0)
+
+        scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        # 输入框
+        if is_float:
+            spinbox = tk.Spinbox(control_frame, from_=min_val, to=max_val, increment=increment,
+                                 textvariable=variable, width=8, format="%.2f", font=("Arial", 9))
+        else:
+            spinbox = tk.Spinbox(control_frame, from_=int(min_val), to=int(max_val),
+                                 textvariable=variable, width=8, font=("Arial", 9))
+
+        spinbox.pack(side=tk.RIGHT, padx=(5, 0))
+
+        # 更新值显示的回调函数
+        def update_value_display(*args):
+            if is_float:
+                value_label.config(text=f"{variable.get():.2f}")
+            else:
+                value_label.config(text=f"{variable.get()}")
+            self._on_parameter_change()
+
+        # 绑定事件
+        scale.bind("<Motion>", lambda e: update_value_display())
+        scale.bind("<ButtonRelease-1>", lambda e: update_value_display())
+        spinbox.bind("<KeyRelease>", lambda e: update_value_display())
+        spinbox.bind("<FocusOut>", lambda e: update_value_display())
+
+        # 绑定行列数变化事件
+        if variable in [self.rows_var, self.cols_var]:
+            scale.bind("<Motion>", self._on_row_col_change)
+            scale.bind("<ButtonRelease-1>", self._on_row_col_change)
+            spinbox.bind("<KeyRelease>", self._on_row_col_change)
+            spinbox.bind("<FocusOut>", self._on_row_col_change)
 
     def _create_navigation_section(self) -> None:
         """创建导航区域"""
-        nav_frame = tk.LabelFrame(self.control_frame, text="文件导航", padx=8, pady=8,
+        nav_frame = tk.LabelFrame(self.basic_control_frame, text="文件导航", padx=8, pady=8,
                                   font=("Arial", 10, "bold"))
         nav_frame.pack(fill=tk.X, pady=(0, 10))
 
@@ -232,7 +468,7 @@ class MainWindow:
 
     def _create_file_list_section(self) -> None:
         """创建文件列表区域"""
-        file_frame = tk.LabelFrame(self.control_frame, text="文件列表", padx=8, pady=8,
+        file_frame = tk.LabelFrame(self.basic_control_frame, text="文件列表", padx=8, pady=8,
                                    font=("Arial", 10, "bold"))
         file_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
 
@@ -249,137 +485,20 @@ class MainWindow:
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.file_listbox.config(yscrollcommand=scrollbar.set)
 
-    def _create_split_mode_section(self) -> None:
-        """创建分割模式区域"""
-        mode_frame = tk.LabelFrame(self.control_frame, text="分割模式", padx=8, pady=8,
-                                   font=("Arial", 10, "bold"))
-        mode_frame.pack(fill=tk.X, pady=(0, 10))
-
-        # 模式选择
-        mode_buttons_frame = tk.Frame(mode_frame)
-        mode_buttons_frame.pack(fill=tk.X, pady=(0, 8))
-
-        tk.Radiobutton(mode_buttons_frame, text="均匀分割", variable=self.split_mode_var,
-                       value=self.settings.SPLIT_MODE_UNIFORM, font=("Arial", 10),
-                       command=self._on_split_mode_change).pack(side=tk.LEFT)
-
-        tk.Radiobutton(mode_buttons_frame, text="智能分割", variable=self.split_mode_var,
-                       value=self.settings.SPLIT_MODE_WAVE_BASED, font=("Arial", 10),
-                       command=self._on_split_mode_change).pack(side=tk.LEFT, padx=(10, 0))
-
-        # 功能开关
-        options_frame = tk.Frame(mode_frame)
-        options_frame.pack(fill=tk.X, pady=(0, 8))
-
-        # 自动推荐
-        auto_frame = tk.Frame(options_frame)
-        auto_frame.pack(fill=tk.X, pady=(0, 4))
-
-        tk.Checkbutton(auto_frame, text="自动推荐参数", variable=self.auto_recommend_var,
-                       font=("Arial", 10), command=self._toggle_auto_recommend).pack(side=tk.LEFT)
-
-        tk.Button(auto_frame, text="立即推荐", command=self._recommend_params,
-                  font=("Arial", 9), width=10).pack(side=tk.RIGHT)
-
-        # 方向增强开关
-        enhancement_frame = tk.Frame(options_frame)
-        enhancement_frame.pack(fill=tk.X)
-
-        tk.Checkbutton(enhancement_frame, text="启用方向增强",
-                       variable=self.directional_enhancement_var,
-                       font=("Arial", 10),
-                       command=self._toggle_directional_enhancement).pack(side=tk.LEFT)
-
-        # 添加说明按钮
-        tk.Button(enhancement_frame, text="?", command=self._show_enhancement_help,
-                  font=("Arial", 8), width=3).pack(side=tk.RIGHT)
-
-    def _create_main_params_section(self) -> None:
-        """创建主要参数区域"""
-        params_frame = tk.LabelFrame(self.control_frame, text="分割参数", padx=8, pady=8,
-                                     font=("Arial", 10, "bold"))
-        params_frame.pack(fill=tk.X, pady=(0, 10))
-
-        # 行数
-        self._create_param_row(params_frame, "行数:", self.rows_var, 1, 50, 1)
-
-        # 列数
-        self._create_param_row(params_frame, "列数:", self.cols_var, 1, 50, 1)
-
-        # 间隙
-        self._create_param_row(params_frame, "间隙 (%):", self.gap_percent_var, 0, 20, 0.5, is_float=True)
-
-        # 线条粗细
-        self._create_param_row(params_frame, "线条粗细:", self.line_thickness_var, 1, 5, 1)
-
-    def _create_param_row(self, parent: tk.Widget, label: str, variable: tk.Variable,
-                          min_val: float, max_val: float, increment: float, is_float: bool = False) -> None:
-        """创建参数行"""
-        row_frame = tk.Frame(parent)
-        row_frame.pack(fill=tk.X, pady=4)
-
-        # 标签
-        tk.Label(row_frame, text=label, font=("Arial", 10), width=12, anchor=tk.W).pack(side=tk.LEFT)
-
-        # 输入框
-        if is_float:
-            spinbox = tk.Spinbox(row_frame, from_=min_val, to=max_val, increment=increment,
-                                 textvariable=variable, width=8, format="%.1f", font=("Arial", 10))
-        else:
-            spinbox = tk.Spinbox(row_frame, from_=int(min_val), to=int(max_val),
-                                 textvariable=variable, width=8, font=("Arial", 10))
-
-        spinbox.pack(side=tk.LEFT, padx=(0, 8))
-
-        # 绑定实时更新事件
-        spinbox.bind("<KeyRelease>", self._on_parameter_change)
-        spinbox.bind("<FocusOut>", self._on_parameter_change)
-
-        # 滑动条
-        if is_float:
-            scale = tk.Scale(row_frame, from_=min_val, to=max_val, resolution=increment,
-                             orient=tk.HORIZONTAL, variable=variable, showvalue=0, length=120)
-        else:
-            scale = tk.Scale(row_frame, from_=int(min_val), to=int(max_val), resolution=1,
-                             orient=tk.HORIZONTAL, variable=variable, showvalue=0, length=120)
-
-        scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        # 绑定实时更新事件
-        scale.bind("<Motion>", self._on_parameter_change)
-        scale.bind("<ButtonRelease-1>", self._on_parameter_change)
-
-        # 绑定行列数变化事件
-        if variable in [self.rows_var, self.cols_var]:
-            scale.bind("<Motion>", self._on_row_col_change)
-            scale.bind("<ButtonRelease-1>", self._on_row_col_change)
-            spinbox.bind("<KeyRelease>", self._on_row_col_change)
-            spinbox.bind("<FocusOut>", self._on_row_col_change)
-
-    def _create_action_buttons(self) -> None:
-        """创建操作按钮区域"""
-        action_frame = tk.LabelFrame(self.control_frame, text="操作", padx=8, pady=8,
+    def _create_basic_action_buttons(self) -> None:
+        """创建基础操作按钮区域"""
+        action_frame = tk.LabelFrame(self.basic_control_frame, text="基础操作", padx=8, pady=8,
                                      font=("Arial", 10, "bold"))
         action_frame.pack(fill=tk.X)
 
-        # 主要操作按钮
-        tk.Button(action_frame, text="应用分割 (Enter)", command=self._apply_split,
-                  font=("Arial", 11, "bold"), bg="#4CAF50", fg="white", height=2).pack(fill=tk.X, pady=(0, 6))
-
-        # 次要操作按钮
-        secondary_frame = tk.Frame(action_frame)
-        secondary_frame.pack(fill=tk.X)
-
-        tk.Button(secondary_frame, text="还原配置", command=self._restore_config,
-                  font=("Arial", 10), width=12).pack(side=tk.LEFT, padx=(0, 4))
-
-        tk.Button(secondary_frame, text="重置缩放", command=self._reset_zoom,
-                  font=("Arial", 10), width=12).pack(side=tk.RIGHT, padx=(4, 0))
+        # 保存标注按钮
+        tk.Button(action_frame, text="保存标注 (Ctrl+S)", command=self._save_labels,
+                  font=("Arial", 11, "bold"), bg="#2196F3", fg="white", height=2).pack(fill=tk.X)
 
     def _create_image_panel(self) -> None:
         """创建图像显示面板"""
         self.canvas_frame = tk.Frame(self.main_frame, bg="white")
-        self.canvas_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(5, 5), pady=5)
+        self.canvas_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(5, 5), pady=5)
 
         self.canvas = tk.Canvas(self.canvas_frame, bg="gray90", highlightthickness=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
@@ -406,117 +525,6 @@ class MainWindow:
         self.root.bind("<r>", lambda e: self._reset_zoom())
         if self.debug_mode:
             self.root.bind("<d>", lambda e: self._toggle_debug_window())
-
-    # 菜单栏对话框方法
-    def _show_contrast_dialog(self) -> None:
-        """显示对比度调整对话框"""
-        self._show_parameter_dialog("对比度调整", "对比度:", self.contrast_var, 0.1, 3.0, 0.1, True)
-
-    def _show_sensitivity_dialog(self) -> None:
-        """显示灵敏度调整对话框"""
-        self._show_parameter_dialog("灵敏度调整", "灵敏度:", self.sensitivity_var, 0.01, 1.0, 0.01, True)
-
-    def _show_block_limits_dialog(self) -> None:
-        """显示区块数限制对话框"""
-        dialog = tk.Toplevel(self.root)
-        dialog.title("区块数限制设置")
-        dialog.geometry("350x200")
-        dialog.resizable(False, False)
-        dialog.transient(self.root)
-        dialog.grab_set()
-
-        tk.Label(dialog, text="设置自动推荐的区块数范围", font=("Arial", 12, "bold")).pack(pady=10)
-
-        frame = tk.Frame(dialog)
-        frame.pack(pady=10)
-
-        tk.Label(frame, text="最小区块数:", font=("Arial", 10)).grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
-        min_spinbox = tk.Spinbox(frame, from_=1, to=50, textvariable=self.min_block_count_var, width=10)
-        min_spinbox.grid(row=0, column=1, padx=5, pady=5)
-
-        tk.Label(frame, text="最大区块数:", font=("Arial", 10)).grid(row=1, column=0, padx=5, pady=5, sticky=tk.W)
-        max_spinbox = tk.Spinbox(frame, from_=2, to=200, textvariable=self.max_block_count_var, width=10)
-        max_spinbox.grid(row=1, column=1, padx=5, pady=5)
-
-        btn_frame = tk.Frame(dialog)
-        btn_frame.pack(pady=20)
-
-        tk.Button(btn_frame, text="确定", command=dialog.destroy, width=10).pack(side=tk.LEFT, padx=5)
-        tk.Button(btn_frame, text="取消", command=dialog.destroy, width=10).pack(side=tk.LEFT, padx=5)
-
-    def _show_border_margin_dialog(self) -> None:
-        """显示边界边距调整对话框"""
-        self._show_parameter_dialog("边界边距调整", "边距 (像素):", self.border_margin_var, 0, 50, 1, False)
-
-    def _show_parameter_dialog(self, title: str, label: str, variable: tk.Variable,
-                               min_val: float, max_val: float, increment: float, is_float: bool) -> None:
-        """显示参数调整对话框"""
-        dialog = tk.Toplevel(self.root)
-        dialog.title(title)
-        dialog.geometry("300x150")
-        dialog.resizable(False, False)
-        dialog.transient(self.root)
-        dialog.grab_set()
-
-        tk.Label(dialog, text=label, font=("Arial", 10)).pack(pady=10)
-
-        if is_float:
-            spinbox = tk.Spinbox(dialog, from_=min_val, to=max_val, increment=increment,
-                                 textvariable=variable, width=15, format="%.2f")
-        else:
-            spinbox = tk.Spinbox(dialog, from_=int(min_val), to=int(max_val),
-                                 textvariable=variable, width=15)
-        spinbox.pack(pady=5)
-
-        btn_frame = tk.Frame(dialog)
-        btn_frame.pack(pady=20)
-
-        tk.Button(btn_frame, text="确定", command=dialog.destroy, width=10).pack(side=tk.LEFT, padx=5)
-        tk.Button(btn_frame, text="取消", command=dialog.destroy, width=10).pack(side=tk.LEFT, padx=5)
-
-    def _show_shortcuts_help(self) -> None:
-        """显示快捷键帮助"""
-        help_text = """
-快捷键说明：
-
-文件操作：
-Ctrl+O    - 选择图像目录
-Ctrl+S    - 保存标注
-Ctrl+Q    - 退出程序
-
-图像导航：
-←/→      - 上一张/下一张图像
-R         - 重置缩放
-
-编辑操作：
-Space     - 应用分割
-Ctrl+Z    - 还原配置
-
-鼠标操作：
-左键      - 选择区域
-滚轮      - 缩放图像
-右键拖拽  - 平移图像
-"""
-        messagebox.showinfo("快捷键帮助", help_text)
-
-    def _show_about(self) -> None:
-        """显示关于信息"""
-        about_text = """
-阵列分割标注工具
-
-版本: 2.0
-功能: 智能分割太阳能电池板阵列标注
-
-主要特性：
-• 均匀分割和智能波峰分割
-• 自动参数推荐
-• 实时预览
-• 批量处理
-• 调试模式支持
-
-开发团队版权所有
-"""
-        messagebox.showinfo("关于", about_text)
 
     # 更新状态栏信息的方法
     def _update_status_info(self) -> None:
@@ -705,7 +713,7 @@ Ctrl+Z    - 还原配置
                 sensitivity=self.sensitivity_var.get(),
                 border_margin=self.border_margin_var.get(),
                 split_mode=self.split_settings.mode,
-                enable_directional_enhancement=self.split_settings.enable_directional_enhancement  # 新增参数
+                enable_directional_enhancement=self.split_settings.enable_directional_enhancement
             )
 
             # 设置推荐参数
@@ -1080,19 +1088,63 @@ Ctrl+Z    - 还原配置
         """显示方向增强帮助信息"""
         help_text = """方向增强功能说明：
 
-    启用时：
-    • 使用定向形态学操作增强水平和垂直线条
-    • 可能提高线条检测的准确性
-    • 但在某些图像上可能产生过度增强
+启用时：
+• 使用定向形态学操作增强水平和垂直线条
+• 可能提高线条检测的准确性
+• 但在某些图像上可能产生过度增强
 
-    禁用时：
-    • 使用基础的边缘检测
-    • 处理速度更快
-    • 对复杂纹理图像可能效果更好
+禁用时：
+• 使用基础的边缘检测
+• 处理速度更快
+• 对复杂纹理图像可能效果更好
 
-    建议：
-    • 对于清晰的网格图像，可以尝试启用
-    • 对于复杂背景的图像，建议禁用
-    • 可以切换对比效果后选择最佳设置
-    """
+建议：
+• 对于清晰的网格图像，可以尝试启用
+• 对于复杂背景的图像，建议禁用
+• 可以切换对比效果后选择最佳设置
+"""
         messagebox.showinfo("方向增强功能说明", help_text)
+
+    def _show_shortcuts_help(self) -> None:
+        """显示快捷键帮助"""
+        help_text = """
+快捷键说明：
+
+文件操作：
+Ctrl+O    - 选择图像目录
+Ctrl+S    - 保存标注
+Ctrl+Q    - 退出程序
+
+图像导航：
+←/→      - 上一张/下一张图像
+R         - 重置缩放
+
+编辑操作：
+Enter     - 应用分割
+Ctrl+Z    - 还原配置
+
+鼠标操作：
+左键      - 选择区域
+滚轮      - 缩放图像
+右键拖拽  - 平移图像
+"""
+        messagebox.showinfo("快捷键帮助", help_text)
+
+    def _show_about(self) -> None:
+        """显示关于信息"""
+        about_text = """
+阵列分割标注工具
+
+版本: 2.0
+功能: 智能分割太阳能电池板阵列标注
+
+主要特性：
+• 均匀分割和智能波峰分割
+• 自动参数推荐
+• 实时预览
+• 批量处理
+• 调试模式支持
+
+开发团队版权所有
+"""
+        messagebox.showinfo("关于", about_text)
