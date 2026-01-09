@@ -49,13 +49,19 @@ class DebugWindow:
 
     def _on_canvas_click(self, event) -> None:
         """处理canvas点击事件，用于交互式设置阈值"""
-        if event.inaxes is None or not self.current_data:
+        # 必须点击在子图内
+        if event.inaxes is None:
             return
 
         # 获取点击位置的y坐标（即阈值）
         threshold_value = event.ydata
-        if threshold_value is None or threshold_value < 0:
+
+        # 过滤无效点击
+        if threshold_value is None:
             return
+
+        # 限制范围，允许略微超出0-1范围的点击被吸附
+        threshold_value = max(0.01, min(0.99, threshold_value))
 
         # 判断点击的是哪个子图
         ax = event.inaxes
@@ -69,8 +75,9 @@ class DebugWindow:
             direction = 'vertical'
 
         if direction and self.threshold_click_callback:
+            print(f"调试交互: 点击 Y={threshold_value:.3f} -> 设置 {direction} 灵敏度为 {1.0-threshold_value:.2f}")
             self.threshold_click_callback(direction, threshold_value)
-            print(f"调试窗口: 点击设置{direction}方向阈值为 {threshold_value:.3f}")
+
 
     def _create_control_panel(self) -> None:
         """创建控制面板"""
@@ -317,7 +324,8 @@ class DebugWindow:
 
     def _calculate_prominence_threshold(self, sensitivity: float) -> float:
         """计算prominence阈值（与wave_analyzer保持一致）"""
-        return max(0.01, (1.0 - sensitivity) * 0.5)
+        # 修正：移除0.5系数
+        return max(0.01, 1.0 - sensitivity)
 
     def _plot_projection_with_prominence(self, ax, projection: np.ndarray,
                                          internal_peaks: List[Dict],
@@ -332,7 +340,11 @@ class DebugWindow:
         # 计算prominence阈值
         prominence_threshold = self._calculate_prominence_threshold(sensitivity)
 
-        # 不再绘制固定阈值线，因为prominence是相对的
+        # === 新增：绘制阈值线 ===
+        # 这条线直观展示了用户点击的位置，或者当前灵敏度对应的截止高度
+        ax.axhline(y=prominence_threshold, color='purple', linestyle='--', linewidth=1.5, alpha=0.7,
+                   label=f'阈值线: {prominence_threshold:.2f}')
+        # =======================
 
         # 标记边界区域
         ax.axvspan(0, border_margin, color='red', alpha=0.2, label=f'禁止区域({border_margin}px)')
@@ -395,9 +407,9 @@ class DebugWindow:
         rows_or_cols = total_internal + 1
 
         title_text = f"{title}\n"
-        title_text += f"灵敏度: {sensitivity:.2f} → Prominence阈值: {prominence_threshold:.3f}\n"
-        title_text += f"{total_internal}条内部线({complete_count}条补全), {total_boundary}条被排除 → {rows_or_cols}行/列\n"
-        title_text += "【点击图表纵坐标位置可直接设置阈值】"
+        title_text += f"灵敏度: {sensitivity:.2f} | 当前阈值: {prominence_threshold:.3f}\n"
+        title_text += f"{total_internal}条内部线({complete_count}条补全), {total_boundary}条被排除\n"
+        title_text += "【点击图表纵坐标直接设定此阈值】"
 
         ax.set_title(title_text, fontsize=9)
         ax.set_xlabel('位置')

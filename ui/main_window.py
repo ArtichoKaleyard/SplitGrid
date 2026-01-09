@@ -476,20 +476,26 @@ class MainWindow:
         self.sensitivity_v_value_label.config(text=f"{self.sensitivity_v_var.get():.2f}")
 
     def _on_threshold_click_from_debug(self, direction: str, threshold_value: float) -> None:
-        """从调试窗口接收阈值点击回调"""
+        """从调试窗口接收阈值点击回调 - 修复版"""
+        # 限制阈值在有效范围内 (0.01 ~ 0.99)
+        # 阈值越高(y越大)，意味着要求波峰越明显，灵敏度应该越低
+        threshold_value = max(0.01, min(0.99, threshold_value))
+
+        # 反向计算灵敏度：Sensitivity = 1.0 - Threshold
+        # 例如：点击 y=0.8 (高阈值)，Sensitivity = 0.2 (低灵敏度)
+        sensitivity = 1.0 - threshold_value
+
+        # 格式化保留2位小数
+        sensitivity = round(sensitivity, 2)
+
         if direction == 'horizontal':
-            # 根据阈值反推灵敏度（prominence_threshold = (1.0 - sensitivity) * 0.5）
-            sensitivity = 1.0 - (threshold_value / 0.5)
-            sensitivity = max(0.01, min(1.0, sensitivity))
             self.sensitivity_h_var.set(sensitivity)
             self._on_sensitivity_h_change()
-            self.status_var.set(f"已设置水平灵敏度为 {sensitivity:.2f} (对应prominence阈值 {threshold_value:.3f})")
+            self.status_var.set(f"已设置水平灵敏度为 {sensitivity:.2f} (阈值线 y={threshold_value:.2f})")
         elif direction == 'vertical':
-            sensitivity = 1.0 - (threshold_value / 0.5)
-            sensitivity = max(0.01, min(1.0, sensitivity))
             self.sensitivity_v_var.set(sensitivity)
             self._on_sensitivity_v_change()
-            self.status_var.set(f"已设置垂直灵敏度为 {sensitivity:.2f} (对应prominence阈值 {threshold_value:.3f})")
+            self.status_var.set(f"已设置垂直灵敏度为 {sensitivity:.2f} (阈值线 y={threshold_value:.2f})")
 
     def _create_advanced_params_section(self, parent: tk.Widget) -> None:
         """创建高级参数区域"""

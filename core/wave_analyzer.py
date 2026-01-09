@@ -145,6 +145,8 @@ class WaveAnalyzer:
         """
         改进版波峰检测：使用prominence（显著性）代替绝对高度阈值
 
+        修正：直接映射灵敏度到全范围阈值
+
         参数:
             signal: 归一化后的投影信号 (0-1范围)
             sensitivity: 灵敏度 (0-1)，值越小检测越严格
@@ -152,9 +154,11 @@ class WaveAnalyzer:
         返回:
             波峰信息列表
         """
-        # 1. 计算prominence阈值（与sensitivity成反比）
-        # sensitivity=0.1 -> prominence=0.45（严格），sensitivity=0.9 -> prominence=0.05（宽松）
-        prominence_threshold = max(0.01, (1.0 - sensitivity) * 0.5)
+        # 1. 计算prominence阈值
+        # 修正：移除0.5的系数，允许阈值覆盖0~1的全范围
+        # sensitivity 1.0 -> threshold 0.0 (检测所有)
+        # sensitivity 0.0 -> threshold 1.0 (检测极高)
+        prominence_threshold = max(0.01, 1.0 - sensitivity)
 
         # 2. 动态计算最小距离（首次粗检测）
         # 假设至少有2个波峰，估算最小可能间距
