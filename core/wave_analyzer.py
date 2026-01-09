@@ -27,15 +27,17 @@ class WaveAnalyzer:
                                             border_margin: int = 10,
                                             split_mode: str = "uniform",
                                             enable_directional_enhancement: bool = False,
-                                            use_equal_spacing_prior: bool = True) -> Tuple[
-        int, int, Optional[dict]]:
+                                            use_equal_spacing_prior: bool = True,
+                                            force_invert: bool = False  # === 新增参数 ===
+                                            ) -> Tuple[int, int, Optional[dict]]:
         """
-        修改版：支持行列方向独立的灵敏度设置
+        修改版：支持行列方向独立的灵敏度设置和强制波形翻转
 
         参数：
             sensitivity_h: 水平方向（行）的灵敏度
             sensitivity_v: 垂直方向（列）的灵敏度
             use_equal_spacing_prior: 是否使用等间距先验进行波峰优化，默认True
+            force_invert: 强制反转投影（当自动判断出错时使用）
         """
         try:
             # 1. 透视矫正
@@ -61,10 +63,16 @@ class WaveAnalyzer:
                 v_proj = np.sum(v_enhanced, axis=0)  # 垂直投影
                 print("方向增强模式：使用形态学增强结果直接投影")
 
+                # 如果在方向增强模式下也强制翻转 (罕见，但逻辑上支持)
+                if force_invert:
+                    print("方向增强模式下强制翻转投影")
+                    h_proj = np.max(h_proj) - h_proj
+                    v_proj = np.max(v_proj) - v_proj
+
             else:
                 print("跳过定向形态学增强，使用智能投影分析")
                 # **修复：智能投影分析，自动判断网格线类型**
-                h_proj, v_proj = self.calculate_smart_projection_unified(processed_img)
+                h_proj, v_proj = self.calculate_smart_projection_unified(processed_img, force_invert)
 
                 # 为了调试显示的一致性，设置增强图像为预处理图像
                 h_enhanced = processed_img
@@ -127,7 +135,8 @@ class WaveAnalyzer:
 
             enhancement_status = "启用" if enable_directional_enhancement else "禁用"
             prior_status = "启用" if use_equal_spacing_prior else "禁用"
-            print(f"波形分析结果 ({split_mode}模式, 方向增强: {enhancement_status}, 等间距先验: {prior_status}):")
+            invert_status = "翻转" if force_invert else "正常"
+            print(f"波形分析结果 ({split_mode}模式, 方向增强: {enhancement_status}, 等间距先验: {prior_status}, 投影: {invert_status}):")
             print(f"  边界设置: {border_margin}像素边距")
             print(f"  水平方向: {len(h_internal_peaks)}条内部网格线, {len(h_boundary_peaks)}条边界线 (灵敏度={sensitivity_h:.2f})")
             print(f"  垂直方向: {len(v_internal_peaks)}条内部网格线, {len(v_boundary_peaks)}条边界线 (灵敏度={sensitivity_v:.2f})")
@@ -143,9 +152,8 @@ class WaveAnalyzer:
 
     def detect_peaks_with_prominence(self, signal: np.ndarray, sensitivity: float) -> List[Dict]:
         """
-        改进版波峰检测：
+        改进版波峰检测：主要使用绝对高度(height)阈值，符合用户点击图表的直觉。
         通过灵敏度(sensitivity)同时控制绝对高度和相对显著性。
-        保持单一变量逻辑，但将重心从相对高度(Prominence)转移到绝对高度(Height)，以符合视觉直觉。
         """
 
         # =======================================================
@@ -350,10 +358,15 @@ class WaveAnalyzer:
 
         return h_enhanced, v_enhanced
 
-    def calculate_smart_projection_unified(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    def calculate_smart_projection_unified(self, img: np.ndarray, force_invert: bool = False) -> Tuple[np.ndarray, np.ndarray]:
         """
-        统一的智能投影计算，确保与方向增强模式的投影逻辑一致
+        统一的智能投影计算。
+
+        参数:
+            img: 输入灰度图
+            force_invert: 是否强制反转自动判断的结果
         """
+        # 1. 计算两种投影方式
         # 原始投影 - 亮像素会产生更大的投影值
         h_proj_orig = np.sum(img, axis=1)  # 水平投影
         v_proj_orig = np.sum(img, axis=0)  # 垂直投影
@@ -364,18 +377,27 @@ class WaveAnalyzer:
         h_proj_inv = np.sum(img_inverted, axis=1)
         v_proj_inv = np.sum(img_inverted, axis=0)
 
-        # 分析哪种投影的变化更明显（峰值更突出）
+        # 2. 分析哪种投影的变化更明显（峰值更突出）
         h_var_orig = np.var(h_proj_orig)
         h_var_inv = np.var(h_proj_inv)
         v_var_orig = np.var(v_proj_orig)
         v_var_inv = np.var(v_proj_inv)
 
-        # 选择变化更明显的投影
-        if (h_var_inv + v_var_inv) > (h_var_orig + v_var_orig):
-            print("检测到暗色网格线，使用反转投影（暗线产生峰值）")
+        # 3. 自动判断
+        use_inverted = (h_var_inv + v_var_inv) > (h_var_orig + v_var_orig)
+
+        decision_text = "检测到暗色网格线(自动)" if use_inverted else "检测到亮色网格线(自动)"
+
+        # 4. 应用强制翻转逻辑
+        if force_invert:
+            use_inverted = not use_inverted
+            decision_text += " -> [强制翻转生效]"
+
+        print(f"{decision_text}: 使用{'反转' if use_inverted else '原始'}投影")
+
+        if use_inverted:
             return h_proj_inv, v_proj_inv
         else:
-            print("检测到亮色网格线，使用原始投影（亮线产生峰值）")
             return h_proj_orig, v_proj_orig
 
     def strict_boundary_filter(self, all_peaks: List[Dict],

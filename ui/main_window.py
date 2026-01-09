@@ -96,6 +96,9 @@ class MainWindow:
         self.directional_enhancement_var = tk.BooleanVar(value=self.split_settings.enable_directional_enhancement)
         self.equal_spacing_prior_var = tk.BooleanVar(value=True)  # 新增：等间距先验开关
 
+        # === 新增：强制波形翻转变量 ===
+        self.force_invert_var = tk.BooleanVar(value=False)
+
         # 状态信息
         self.status_var = tk.StringVar(value="就绪")
         self.file_info_var = tk.StringVar(value="未加载文件")
@@ -348,6 +351,16 @@ class MainWindow:
 
         # 对比度
         self._create_param_row_right(smart_frame, "对比度:", self.contrast_var, 0.1, 3.0, 0.1, is_float=True)
+
+        # === 新增：强制波形翻转复选框 ===
+        invert_frame = tk.Frame(smart_frame, bg="#f8f8f8")
+        invert_frame.pack(fill=tk.X, pady=(5, 0))
+
+        tk.Checkbutton(invert_frame, text="强制波形翻转 (当前区域有效)",
+                       variable=self.force_invert_var,
+                       font=("Arial", 10),
+                       command=self._on_force_invert_change,
+                       bg="#f8f8f8", activebackground="#f8f8f8").pack(side=tk.LEFT)
 
         # 灵敏度部分 - 修改：支持行列分别调整
         self._create_sensitivity_section(smart_frame)
@@ -769,6 +782,13 @@ class MainWindow:
             self._load_current_image()
             self._update_status_info()
 
+    def _on_force_invert_change(self) -> None:
+        """当强制翻转选项改变时"""
+        if self.selected_polygon_idx != -1:
+            self._recommend_params()
+        status = "启用" if self.force_invert_var.get() else "禁用"
+        self.status_var.set(f"波形翻转已{status} (当前区域有效)")
+
     def _load_current_image(self) -> None:
         """加载当前图像"""
         if not self.image_files:
@@ -786,6 +806,10 @@ class MainWindow:
             # 重置状态
             self.selected_polygon_idx = -1
             self.preview_polygons = []
+
+            # === 新增：重置翻转状态 ===
+            self.force_invert_var.set(False)
+
             self._reset_zoom()
 
             # 加载标注
@@ -887,7 +911,7 @@ class MainWindow:
             masked_image = cv2.bitwise_and(self.current_image, self.current_image, mask=mask)
             gray = cv2.cvtColor(masked_image, cv2.COLOR_BGR2GRAY)
 
-            # 推荐参数（传递行列独立的灵敏度）
+            # 推荐参数（传递行列独立的灵敏度和翻转标志）
             rows, cols, wave_data = self.wave_analyzer.analyze_with_perspective_correction(
                 gray, points,
                 contrast_factor=self.contrast_var.get(),
@@ -898,7 +922,8 @@ class MainWindow:
                 border_margin=self.border_margin_var.get(),
                 split_mode=self.split_settings.mode,
                 enable_directional_enhancement=self.split_settings.enable_directional_enhancement,
-                use_equal_spacing_prior=self.equal_spacing_prior_var.get()
+                use_equal_spacing_prior=self.equal_spacing_prior_var.get(),
+                force_invert=self.force_invert_var.get()  # === 新增 ===
             )
 
             # === 关键点：无论是否启用"自动推荐参数"勾选框，只要手动改了灵敏度，就应该更新UI ===
@@ -914,9 +939,15 @@ class MainWindow:
             mode_name = "智能波峰" if self.split_settings.mode == self.settings.SPLIT_MODE_WAVE_BASED else "透视矫正"
             enhancement_status = "方向增强" if self.split_settings.enable_directional_enhancement else "基础检测"
             spacing_status = "等间距优化" if self.equal_spacing_prior_var.get() else "无优化"
+            invert_status = "波形已翻转" if self.force_invert_var.get() else ""
             margin = self.border_margin_var.get()
             sens_info = f"H:{self.sensitivity_h_var.get():.2f}/V:{self.sensitivity_v_var.get():.2f}" if not self.sensitivity_linked_var.get() else f"{self.sensitivity_h_var.get():.2f}"
-            self.status_var.set(f"{mode_name}参数推荐: {rows}行x{cols}列 (边距:{margin}px, {enhancement_status}, {spacing_status}, 灵敏度:{sens_info})")
+
+            status_parts = [f"{mode_name}参数推荐: {rows}行x{cols}列 (边距:{margin}px, {enhancement_status}, {spacing_status}, 灵敏度:{sens_info})"]
+            if invert_status:
+                status_parts.append(invert_status)
+
+            self.status_var.set(", ".join(status_parts))
             self._update_status_info()
 
         except Exception as e:
@@ -1218,7 +1249,10 @@ class MainWindow:
                 if cv2.pointPolygonTest(points, (img_x, img_y), False) >= 0:
                     if self.selected_polygon_idx != i:
                         self.selected_polygon_idx = i
-                        self.status_var.set(f"已选择区域: {shape['label']}")
+
+                        # === 新增：切换区域时自动重置翻转状态 ===
+                        self.force_invert_var.set(False)
+                        self.status_var.set(f"已选择区域: {shape['label']} (翻转已重置)")
 
                         # 如果启用了自动推荐，更新参数
                         if self.auto_recommend_var.get():
