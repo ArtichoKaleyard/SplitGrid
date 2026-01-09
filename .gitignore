@@ -1,1 +1,9 @@
 /.idea/
+/.venv/
+/build/
+/.cadence/
+/dist/SplitGrid.exe
+/SplitGrid便携版/SplitGrid.exe
+/dist/SplitGrid.exe - 快捷方式.lnk
+/SplitGrid便携版/SplitGrid.exe - 调试模式.lnk
+/SplitGrid.spec
