@@ -457,6 +457,12 @@ class MainWindow:
             self.sensitivity_v_var.set(self.sensitivity_h_var.get())
             self.sensitivity_v_value_label.config(text=f"{self.sensitivity_v_var.get():.2f}")
 
+        # === 关键修改：灵敏度改变本质上需要重新进行波形分析来计算新的行/列 ===
+        # 使用防抖动调用推荐，避免滑动过程中计算过于频繁卡顿
+        if hasattr(self, '_recommend_timer'):
+            self.root.after_cancel(self._recommend_timer)
+        self._recommend_timer = self.root.after(100, self._recommend_params)
+
         self._on_parameter_change()
 
     def _on_sensitivity_v_change(self, *args) -> None:
@@ -468,6 +474,11 @@ class MainWindow:
             self.sensitivity_h_var.set(self.sensitivity_v_var.get())
             self.sensitivity_h_value_label.config(text=f"{self.sensitivity_h_var.get():.2f}")
 
+        # === 关键修改：同上 ===
+        if hasattr(self, '_recommend_timer'):
+            self.root.after_cancel(self._recommend_timer)
+        self._recommend_timer = self.root.after(100, self._recommend_params)
+
         self._on_parameter_change()
 
     def _update_sensitivity_display(self) -> None:
@@ -475,27 +486,29 @@ class MainWindow:
         self.sensitivity_h_value_label.config(text=f"{self.sensitivity_h_var.get():.2f}")
         self.sensitivity_v_value_label.config(text=f"{self.sensitivity_v_var.get():.2f}")
 
-    def _on_threshold_click_from_debug(self, direction: str, threshold_value: float) -> None:
+    def _on_threshold_click_from_debug(self, direction: str, sensitivity_value: float) -> None:
         """从调试窗口接收阈值点击回调 - 修复版"""
-        # 限制阈值在有效范围内 (0.01 ~ 0.99)
-        # 阈值越高(y越大)，意味着要求波峰越明显，灵敏度应该越低
-        threshold_value = max(0.01, min(0.99, threshold_value))
-
-        # 反向计算灵敏度：Sensitivity = 1.0 - Threshold
-        # 例如：点击 y=0.8 (高阈值)，Sensitivity = 0.2 (低灵敏度)
-        sensitivity = 1.0 - threshold_value
-
-        # 格式化保留2位小数
-        sensitivity = round(sensitivity, 2)
+        # 现在接收的是计算好的灵敏度，不需要再做转换
+        sensitivity = round(sensitivity_value, 2)
 
         if direction == 'horizontal':
             self.sensitivity_h_var.set(sensitivity)
-            self._on_sensitivity_h_change()
-            self.status_var.set(f"已设置水平灵敏度为 {sensitivity:.2f} (阈值线 y={threshold_value:.2f})")
+            # 更新滑块旁边的数值显示
+            self.sensitivity_h_value_label.config(text=f"{sensitivity:.2f}")
+            self.status_var.set(f"已设置水平灵敏度为 {sensitivity:.2f}")
         elif direction == 'vertical':
             self.sensitivity_v_var.set(sensitivity)
-            self._on_sensitivity_v_change()
-            self.status_var.set(f"已设置垂直灵敏度为 {sensitivity:.2f} (阈值线 y={threshold_value:.2f})")
+            # 更新滑块旁边的数值显示
+            self.sensitivity_v_value_label.config(text=f"{sensitivity:.2f}")
+            self.status_var.set(f"已设置垂直灵敏度为 {sensitivity:.2f}")
+
+        # === 关键修复：立即触发参数更新和重绘 ===
+        # 1. 强制重新执行参数推荐/波形分析
+        self._recommend_params()
+
+        # 2. 如果没有启用自动推荐，至少要强制更新预览（但通常改灵敏度就是为了重新推荐行/列数）
+        self._update_preview()
+
 
     def _create_advanced_params_section(self, parent: tk.Widget) -> None:
         """创建高级参数区域"""
@@ -852,7 +865,7 @@ class MainWindow:
         self._update_status_info()
 
     def _recommend_params(self) -> None:
-        """推荐参数（修改：使用行列独立的灵敏度）"""
+        """推荐参数（修改：增加强制刷新逻辑）"""
         if self.selected_polygon_idx == -1 or self.current_image is None:
             self.status_var.set("请先选择一个区域")
             return
@@ -888,15 +901,15 @@ class MainWindow:
                 use_equal_spacing_prior=self.equal_spacing_prior_var.get()
             )
 
-            # 设置推荐参数
+            # === 关键点：无论是否启用"自动推荐参数"勾选框，只要手动改了灵敏度，就应该更新UI ===
             self.rows_var.set(rows)
             self.cols_var.set(cols)
 
             # 保存波峰数据用于智能分割
             self.current_wave_data = wave_data
 
-            # 更新预览
-            self._update_preview()
+            # 强制立即更新预览（不要等待Timer，直接画）
+            self._update_preview_immediate()
 
             mode_name = "智能波峰" if self.split_settings.mode == self.settings.SPLIT_MODE_WAVE_BASED else "透视矫正"
             enhancement_status = "方向增强" if self.split_settings.enable_directional_enhancement else "基础检测"
@@ -909,6 +922,8 @@ class MainWindow:
         except Exception as e:
             self.status_var.set(f"参数推荐失败: {str(e)}")
             print(f"参数推荐错误: {str(e)}")
+            import traceback
+            traceback.print_exc()
 
     def _on_row_col_change(self, *args) -> None:
         """行列数改变事件"""
@@ -970,6 +985,32 @@ class MainWindow:
         except Exception as e:
             self.status_var.set(f"分割预览失败: {str(e)}")
             print(f"分割错误: {str(e)}")
+
+    def _update_preview_immediate(self) -> None:
+        """立即更新预览（不经过延迟器）"""
+        if self.selected_polygon_idx == -1 or self.current_labels is None:
+            return
+
+        # 获取选中的多边形
+        polygon = self.current_labels["shapes"][self.selected_polygon_idx]
+
+        # 获取参数
+        rows = self.rows_var.get()
+        cols = self.cols_var.get()
+        gap = self.gap_percent_var.get() / 100.0
+
+        try:
+            # 执行分割
+            wave_data = getattr(self, 'current_wave_data', None) if self.split_settings.mode == self.settings.SPLIT_MODE_WAVE_BASED else None
+
+            self.preview_polygons = self.polygon_splitter.split_polygon(
+                polygon, rows, cols, gap, self.split_settings.mode, wave_data)
+
+            # 立即重绘
+            self._display_image()
+
+        except Exception as e:
+            print(f"立即更新预览错误: {str(e)}")
 
     def _apply_split(self) -> None:
         """应用分割"""

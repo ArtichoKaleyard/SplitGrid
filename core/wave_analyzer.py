@@ -143,55 +143,67 @@ class WaveAnalyzer:
 
     def detect_peaks_with_prominence(self, signal: np.ndarray, sensitivity: float) -> List[Dict]:
         """
-        改进版波峰检测：使用prominence（显著性）代替绝对高度阈值
-
-        修正：直接映射灵敏度到全范围阈值
-
-        参数:
-            signal: 归一化后的投影信号 (0-1范围)
-            sensitivity: 灵敏度 (0-1)，值越小检测越严格
-
-        返回:
-            波峰信息列表
+        改进版波峰检测：
+        通过灵敏度(sensitivity)同时控制绝对高度和相对显著性。
+        保持单一变量逻辑，但将重心从相对高度(Prominence)转移到绝对高度(Height)，以符合视觉直觉。
         """
-        # 1. 计算prominence阈值
-        # 修正：移除0.5的系数，允许阈值覆盖0~1的全范围
-        # sensitivity 1.0 -> threshold 0.0 (检测所有)
-        # sensitivity 0.0 -> threshold 1.0 (检测极高)
-        prominence_threshold = max(0.01, 1.0 - sensitivity)
 
-        # 2. 动态计算最小距离（首次粗检测）
-        # 假设至少有2个波峰，估算最小可能间距
+        # =======================================================
+        # 1. 统一映射逻辑：将灵敏度转换为阈值
+        # =======================================================
+        # 灵敏度 1.0 (最敏感) -> 阈值 0.0 (保留所有)
+        # 灵敏度 0.0 (最迟钝) -> 阈值 1.0 (只保留最高)
+        # 这里的 threshold 直接对应图表上的 Y 轴高度
+        threshold_level = max(0.01, 1.0 - sensitivity)
+
+        # =======================================================
+        # 2. 参数设定
+        # =======================================================
+        # [主要条件] 绝对高度阈值：直接使用计算出的 threshold_level
+        # 这确保了用户点击 Y=0.7 时，确实是切掉了 0.7 以下的线
+        min_height = threshold_level
+
+        # [次要条件] 相对显著性(Prominence)：用于过滤噪点
+        # 我们不希望 prominence 成为主要瓶颈，所以给它一个较宽松的值。
+        # 比如：设置为固定小值 (0.05) 或者 随灵敏度微弱变化 (threshold_level * 0.1)
+        # 这里设置为 0.05，既能滤除微小毛刺，又不会误杀高基底的主波峰
+        min_prominence = 0.05
+
+        # 动态计算最小距离（防止密集误检）
         estimated_min_distance = max(3, len(signal) // 50)
 
-        # 3. 使用prominence进行检测
+        # =======================================================
+        # 3. 执行检测
+        # =======================================================
+        # 关键修改：显式加入 height 参数
         peaks, properties = find_peaks(
             signal,
-            prominence=prominence_threshold,  # 使用prominence代替height
+            height=min_height,          # <--- 灵敏度直接控制这里
+            prominence=min_prominence,  # <--- 仅作为噪声门限
             distance=estimated_min_distance,
             width=1
         )
 
         if len(peaks) == 0:
-            print(f"未检测到波峰 (prominence阈值={prominence_threshold:.3f}, 灵敏度={sensitivity:.2f})")
+            print(f"未检测到波峰 (Height阈值={min_height:.3f}, 灵敏度={sensitivity:.2f})")
             return []
 
-        # 4. 构建波峰数据（保留prominence信息）
+        # 4. 构建返回数据
         peak_data = []
         prominences = properties['prominences']
+        peak_heights = properties['peak_heights'] # find_peaks 提供了准确高度
 
         for i, peak_pos in enumerate(peaks):
-            height = signal[peak_pos]
-            prominence = prominences[i]
+            h = float(peak_heights[i])
+            p = float(prominences[i])
 
-            # 计算波峰宽度区域（基于prominence的基线）
-            # 使用相对阈值：peak_height - prominence/2
-            rel_threshold = height - prominence / 2
+            # 计算可视化用的相对阈值线
+            rel_threshold = h - p / 2
 
             start_pos = peak_pos
             end_pos = peak_pos
 
-            # 向左寻找边界
+            # 寻找波峰宽度边界
             while start_pos > 0 and signal[start_pos] > rel_threshold:
                 start_pos -= 1
 
@@ -201,19 +213,16 @@ class WaveAnalyzer:
 
             peak_data.append({
                 'position': int(peak_pos),
-                'height': float(height),
-                'prominence': float(prominence),  # 新增：显著性
+                'height': h,
+                'prominence': p,
                 'start': int(start_pos),
                 'end': int(end_pos),
                 'width': int(end_pos - start_pos),
-                'threshold': float(rel_threshold)  # 相对阈值
+                'threshold': float(rel_threshold)
             })
 
-        print(f"检测到 {len(peak_data)} 个波峰 (prominence阈值={prominence_threshold:.3f}, 灵敏度={sensitivity:.2f})")
-        print(f"  波峰位置: {[p['position'] for p in peak_data]}")
-        # 提取所有波峰的显著性值，并格式化为3位小数
-        prominences = [f"{p['prominence']:.3f}" for p in peak_data]
-        print(f"  波峰显著性: {prominences}")
+        # 调试日志
+        print(f"检测到 {len(peak_data)} 个波峰 (灵敏度={sensitivity:.2f} -> 高度阈值={min_height:.3f})")
 
         return peak_data
 

@@ -48,20 +48,29 @@ class DebugWindow:
         self.threshold_click_callback = callback
 
     def _on_canvas_click(self, event) -> None:
-        """处理canvas点击事件，用于交互式设置阈值"""
+        """处理canvas点击事件，用于交互式设置阈值 - 修复版"""
         # 必须点击在子图内
         if event.inaxes is None:
             return
 
         # 获取点击位置的y坐标（即阈值）
-        threshold_value = event.ydata
+        clicked_threshold = event.ydata
 
         # 过滤无效点击
-        if threshold_value is None:
+        if clicked_threshold is None:
             return
 
-        # 限制范围，允许略微超出0-1范围的点击被吸附
-        threshold_value = max(0.01, min(0.99, threshold_value))
+        # === 核心修改：移除缩放限制 ===
+        # 限制点击范围在 0.001 ~ 0.999 之间即可
+        real_threshold = max(0.001, min(0.999, clicked_threshold))
+
+        # 反向计算灵敏度：Sensitivity = 1.0 - Threshold
+        # 点击 Y=0.8 -> Threshold=0.8 -> Sensitivity=0.2
+        sensitivity = 1.0 - real_threshold
+
+        # 确保灵敏度在有效范围内
+        sensitivity = max(0.01, min(0.99, sensitivity))
+        # === 修改结束 ===
 
         # 判断点击的是哪个子图
         ax = event.inaxes
@@ -75,8 +84,8 @@ class DebugWindow:
             direction = 'vertical'
 
         if direction and self.threshold_click_callback:
-            print(f"调试交互: 点击 Y={threshold_value:.3f} -> 设置 {direction} 灵敏度为 {1.0-threshold_value:.2f}")
-            self.threshold_click_callback(direction, threshold_value)
+            print(f"调试交互: 点击Y={clicked_threshold:.3f} -> 实际阈值={real_threshold:.3f} -> 设置灵敏度={sensitivity:.2f}")
+            self.threshold_click_callback(direction, sensitivity)
 
 
     def _create_control_panel(self) -> None:
@@ -324,8 +333,7 @@ class DebugWindow:
 
     def _calculate_prominence_threshold(self, sensitivity: float) -> float:
         """计算prominence阈值（与wave_analyzer保持一致）"""
-        # 修正：移除0.5系数
-        return max(0.01, 1.0 - sensitivity)
+        return max(0.005, 1.0 - sensitivity)
 
     def _plot_projection_with_prominence(self, ax, projection: np.ndarray,
                                          internal_peaks: List[Dict],
@@ -340,10 +348,14 @@ class DebugWindow:
         # 计算prominence阈值
         prominence_threshold = self._calculate_prominence_threshold(sensitivity)
 
-        # === 新增：绘制阈值线 ===
+        # === 修改：绘制阈值线 ===
         # 这条线直观展示了用户点击的位置，或者当前灵敏度对应的截止高度
-        ax.axhline(y=prominence_threshold, color='purple', linestyle='--', linewidth=1.5, alpha=0.7,
-                   label=f'阈值线: {prominence_threshold:.2f}')
+        ax.axhline(y=prominence_threshold, color='purple', linestyle='--', linewidth=2, alpha=0.8,
+                   label=f'过滤阈值: {prominence_threshold:.3f}')
+
+        # 在线旁边标注
+        ax.text(len(projection) * 0.02, prominence_threshold + 0.02,
+                " ↑ 保留区域", color='purple', fontsize=8, fontweight='bold')
         # =======================
 
         # 标记边界区域
@@ -407,9 +419,9 @@ class DebugWindow:
         rows_or_cols = total_internal + 1
 
         title_text = f"{title}\n"
-        title_text += f"灵敏度: {sensitivity:.2f} | 当前阈值: {prominence_threshold:.3f}\n"
+        title_text += f"灵敏度: {sensitivity:.2f} | 阈值: {prominence_threshold:.3f}\n"
         title_text += f"{total_internal}条内部线({complete_count}条补全), {total_boundary}条被排除\n"
-        title_text += "【点击图表纵坐标直接设定此阈值】"
+        title_text += "【点击图表设置阈值】"
 
         ax.set_title(title_text, fontsize=9)
         ax.set_xlabel('位置')
