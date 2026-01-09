@@ -34,6 +34,8 @@ class MainWindow:
         self.debug_window = DebugWindow(root) if debug_mode else None
         if self.debug_window:
             self.wave_analyzer.set_debug_mode(True, self._debug_callback)
+            # 设置调试窗口的阈值点击回调
+            self.debug_window.set_threshold_click_callback(self._on_threshold_click_from_debug)
 
         # 界面设置
         self._setup_window()
@@ -80,7 +82,12 @@ class MainWindow:
         self.contrast_var = tk.DoubleVar(value=self.settings.default_contrast)
         self.min_block_count_var = tk.IntVar(value=self.settings.default_min_block_count)
         self.max_block_count_var = tk.IntVar(value=self.settings.default_max_block_count)
-        self.sensitivity_var = tk.DoubleVar(value=self.settings.default_sensitivity)
+
+        # 修改：支持行列方向分别设置灵敏度
+        self.sensitivity_h_var = tk.DoubleVar(value=self.settings.default_sensitivity)  # 水平方向灵敏度
+        self.sensitivity_v_var = tk.DoubleVar(value=self.settings.default_sensitivity)  # 垂直方向灵敏度
+        self.sensitivity_linked_var = tk.BooleanVar(value=True)  # 是否联动
+
         self.border_margin_var = tk.IntVar(value=self.settings.default_border_margin)
 
         # 功能开关
@@ -287,7 +294,7 @@ class MainWindow:
                        bg="#f8f8f8").pack(side=tk.LEFT)
 
         tk.Button(auto_frame, text="立即推荐", command=self._recommend_params,
-                  font=("Arial", 9), width=10).pack(side=tk.RIGHT)
+                  font=("Arial", 9), width=10, height=1).pack(side=tk.RIGHT)
 
         # 方向增强开关
         enhancement_frame = tk.Frame(options_frame, bg="#f8f8f8")
@@ -300,9 +307,9 @@ class MainWindow:
                        bg="#f8f8f8").pack(side=tk.LEFT)
 
         tk.Button(enhancement_frame, text="?", command=self._show_enhancement_help,
-                  font=("Arial", 8), width=3).pack(side=tk.RIGHT)
+                  font=("Arial", 8), width=3, height=1).pack(side=tk.RIGHT)
 
-        # 等间距先验开关（新增）
+        # 等间距先验开关
         spacing_frame = tk.Frame(options_frame, bg="#f8f8f8")
         spacing_frame.pack(fill=tk.X)
 
@@ -313,7 +320,7 @@ class MainWindow:
                        bg="#f8f8f8").pack(side=tk.LEFT)
 
         tk.Button(spacing_frame, text="?", command=self._show_spacing_help,
-                  font=("Arial", 8), width=3).pack(side=tk.RIGHT)
+                  font=("Arial", 8), width=3, height=1).pack(side=tk.RIGHT)
 
     def _create_basic_split_params_section(self, parent: tk.Widget) -> None:
         """创建基础分割参数区域"""
@@ -342,11 +349,147 @@ class MainWindow:
         # 对比度
         self._create_param_row_right(smart_frame, "对比度:", self.contrast_var, 0.1, 3.0, 0.1, is_float=True)
 
-        # 灵敏度
-        self._create_param_row_right(smart_frame, "灵敏度:", self.sensitivity_var, 0.01, 1.0, 0.01, is_float=True)
+        # 灵敏度部分 - 修改：支持行列分别调整
+        self._create_sensitivity_section(smart_frame)
 
         # 边界边距
         self._create_param_row_right(smart_frame, "边界边距:", self.border_margin_var, 0, 50, 1)
+
+    def _create_sensitivity_section(self, parent: tk.Widget) -> None:
+        """创建灵敏度调节部分（支持行列分别调整）"""
+        # 灵敏度标题和联动开关
+        sensitivity_header = tk.Frame(parent, bg="#f8f8f8")
+        sensitivity_header.pack(fill=tk.X, pady=(5, 0))
+
+        tk.Label(sensitivity_header, text="灵敏度调节:", font=("Arial", 10, "bold"),
+                bg="#f8f8f8").pack(side=tk.LEFT)
+
+        tk.Checkbutton(sensitivity_header, text="行列联动",
+                      variable=self.sensitivity_linked_var,
+                      font=("Arial", 9),
+                      command=self._on_sensitivity_link_change,
+                      bg="#f8f8f8").pack(side=tk.RIGHT)
+
+        # 水平方向灵敏度（行）
+        h_frame = tk.Frame(parent, bg="#f8f8f8")
+        h_frame.pack(fill=tk.X, pady=5)
+
+        h_label_frame = tk.Frame(h_frame, bg="#f8f8f8")
+        h_label_frame.pack(fill=tk.X)
+
+        tk.Label(h_label_frame, text="水平(行):", font=("Arial", 10), anchor=tk.W,
+                bg="#f8f8f8").pack(side=tk.LEFT)
+
+        self.sensitivity_h_value_label = tk.Label(h_label_frame,
+                                                  text=f"{self.sensitivity_h_var.get():.2f}",
+                                                  font=("Arial", 10, "bold"), fg="#2196F3",
+                                                  bg="#f8f8f8")
+        self.sensitivity_h_value_label.pack(side=tk.RIGHT)
+
+        h_control_frame = tk.Frame(h_frame, bg="#f8f8f8")
+        h_control_frame.pack(fill=tk.X, pady=(5, 0))
+
+        self.sensitivity_h_scale = tk.Scale(h_control_frame, from_=0.01, to=1.0,
+                                           resolution=0.01, orient=tk.HORIZONTAL,
+                                           variable=self.sensitivity_h_var, showvalue=0,
+                                           length=200, bg="#f8f8f8",
+                                           highlightthickness=0,
+                                           command=self._on_sensitivity_h_change)
+        self.sensitivity_h_scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.sensitivity_h_spinbox = tk.Spinbox(h_control_frame, from_=0.01, to=1.0,
+                                               increment=0.01, textvariable=self.sensitivity_h_var,
+                                               width=8, format="%.2f", font=("Arial", 10))
+        self.sensitivity_h_spinbox.pack(side=tk.RIGHT, padx=(5, 0))
+        self.sensitivity_h_spinbox.bind("<KeyRelease>", lambda e: self._on_sensitivity_h_change())
+        self.sensitivity_h_spinbox.bind("<FocusOut>", lambda e: self._on_sensitivity_h_change())
+
+        # 垂直方向灵敏度（列）
+        v_frame = tk.Frame(parent, bg="#f8f8f8")
+        v_frame.pack(fill=tk.X, pady=5)
+
+        v_label_frame = tk.Frame(v_frame, bg="#f8f8f8")
+        v_label_frame.pack(fill=tk.X)
+
+        tk.Label(v_label_frame, text="垂直(列):", font=("Arial", 10), anchor=tk.W,
+                bg="#f8f8f8").pack(side=tk.LEFT)
+
+        self.sensitivity_v_value_label = tk.Label(v_label_frame,
+                                                  text=f"{self.sensitivity_v_var.get():.2f}",
+                                                  font=("Arial", 10, "bold"), fg="#2196F3",
+                                                  bg="#f8f8f8")
+        self.sensitivity_v_value_label.pack(side=tk.RIGHT)
+
+        v_control_frame = tk.Frame(v_frame, bg="#f8f8f8")
+        v_control_frame.pack(fill=tk.X, pady=(5, 0))
+
+        self.sensitivity_v_scale = tk.Scale(v_control_frame, from_=0.01, to=1.0,
+                                           resolution=0.01, orient=tk.HORIZONTAL,
+                                           variable=self.sensitivity_v_var, showvalue=0,
+                                           length=200, bg="#f8f8f8",
+                                           highlightthickness=0,
+                                           command=self._on_sensitivity_v_change)
+        self.sensitivity_v_scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.sensitivity_v_spinbox = tk.Spinbox(v_control_frame, from_=0.01, to=1.0,
+                                               increment=0.01, textvariable=self.sensitivity_v_var,
+                                               width=8, format="%.2f", font=("Arial", 10))
+        self.sensitivity_v_spinbox.pack(side=tk.RIGHT, padx=(5, 0))
+        self.sensitivity_v_spinbox.bind("<KeyRelease>", lambda e: self._on_sensitivity_v_change())
+        self.sensitivity_v_spinbox.bind("<FocusOut>", lambda e: self._on_sensitivity_v_change())
+
+    def _on_sensitivity_link_change(self) -> None:
+        """灵敏度联动开关改变"""
+        if self.sensitivity_linked_var.get():
+            # 联动时，将垂直方向同步到水平方向的值
+            self.sensitivity_v_var.set(self.sensitivity_h_var.get())
+            self._update_sensitivity_display()
+            self.status_var.set("灵敏度已联动")
+        else:
+            self.status_var.set("灵敏度独立调节")
+
+    def _on_sensitivity_h_change(self, *args) -> None:
+        """水平方向灵敏度改变"""
+        self.sensitivity_h_value_label.config(text=f"{self.sensitivity_h_var.get():.2f}")
+
+        # 如果联动，同步到垂直方向
+        if self.sensitivity_linked_var.get():
+            self.sensitivity_v_var.set(self.sensitivity_h_var.get())
+            self.sensitivity_v_value_label.config(text=f"{self.sensitivity_v_var.get():.2f}")
+
+        self._on_parameter_change()
+
+    def _on_sensitivity_v_change(self, *args) -> None:
+        """垂直方向灵敏度改变"""
+        self.sensitivity_v_value_label.config(text=f"{self.sensitivity_v_var.get():.2f}")
+
+        # 如果联动，同步到水平方向
+        if self.sensitivity_linked_var.get():
+            self.sensitivity_h_var.set(self.sensitivity_v_var.get())
+            self.sensitivity_h_value_label.config(text=f"{self.sensitivity_h_var.get():.2f}")
+
+        self._on_parameter_change()
+
+    def _update_sensitivity_display(self) -> None:
+        """更新灵敏度显示"""
+        self.sensitivity_h_value_label.config(text=f"{self.sensitivity_h_var.get():.2f}")
+        self.sensitivity_v_value_label.config(text=f"{self.sensitivity_v_var.get():.2f}")
+
+    def _on_threshold_click_from_debug(self, direction: str, threshold_value: float) -> None:
+        """从调试窗口接收阈值点击回调"""
+        if direction == 'horizontal':
+            # 根据阈值反推灵敏度（prominence_threshold = (1.0 - sensitivity) * 0.5）
+            sensitivity = 1.0 - (threshold_value / 0.5)
+            sensitivity = max(0.01, min(1.0, sensitivity))
+            self.sensitivity_h_var.set(sensitivity)
+            self._on_sensitivity_h_change()
+            self.status_var.set(f"已设置水平灵敏度为 {sensitivity:.2f} (对应prominence阈值 {threshold_value:.3f})")
+        elif direction == 'vertical':
+            sensitivity = 1.0 - (threshold_value / 0.5)
+            sensitivity = max(0.01, min(1.0, sensitivity))
+            self.sensitivity_v_var.set(sensitivity)
+            self._on_sensitivity_v_change()
+            self.status_var.set(f"已设置垂直灵敏度为 {sensitivity:.2f} (对应prominence阈值 {threshold_value:.3f})")
 
     def _create_advanced_params_section(self, parent: tk.Widget) -> None:
         """创建高级参数区域"""
@@ -382,14 +525,14 @@ class MainWindow:
         secondary_frame.pack(fill=tk.X)
 
         tk.Button(secondary_frame, text="还原配置", command=self._restore_config,
-                  font=("Arial", 10), width=14).pack(side=tk.LEFT, padx=(0, 4))
+                  font=("Arial", 10), width=14, height=1).pack(side=tk.LEFT, padx=(0, 4))
 
         tk.Button(secondary_frame, text="重置缩放", command=self._reset_zoom,
-                  font=("Arial", 10), width=14).pack(side=tk.RIGHT, padx=(4, 0))
+                  font=("Arial", 10), width=14, height=1).pack(side=tk.RIGHT, padx=(4, 0))
 
     def _create_param_row_right(self, parent: tk.Widget, label: str, variable: tk.Variable,
                                 min_val: float, max_val: float, increment: float, is_float: bool = False) -> None:
-        """创建参数行 (右侧面板版本)"""
+        """创建参数行 (右侧面板版本，增大按钮尺寸)"""
         row_frame = tk.Frame(parent, bg="#f8f8f8")
         row_frame.pack(fill=tk.X, pady=5)
 
@@ -425,13 +568,13 @@ class MainWindow:
 
         scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        # 输入框
+        # 输入框 - 修改：增大尺寸
         if is_float:
             spinbox = tk.Spinbox(control_frame, from_=min_val, to=max_val, increment=increment,
-                                 textvariable=variable, width=8, format="%.2f", font=("Arial", 9))
+                                 textvariable=variable, width=8, format="%.2f", font=("Arial", 10))
         else:
             spinbox = tk.Spinbox(control_frame, from_=int(min_val), to=int(max_val),
-                                 textvariable=variable, width=8, font=("Arial", 9))
+                                 textvariable=variable, width=8, font=("Arial", 10))
 
         spinbox.pack(side=tk.RIGHT, padx=(5, 0))
 
@@ -556,7 +699,14 @@ class MainWindow:
         cols = self.cols_var.get()
         gap = self.gap_percent_var.get()
         mode = "智能" if self.split_mode_var.get() == self.settings.SPLIT_MODE_WAVE_BASED else "均匀"
-        self.params_info_var.set(f"参数: {rows}x{cols}, 间隙:{gap}%, {mode}模式")
+
+        # 显示灵敏度信息
+        if self.sensitivity_linked_var.get():
+            sens_info = f"灵敏度:{self.sensitivity_h_var.get():.2f}"
+        else:
+            sens_info = f"灵敏度H:{self.sensitivity_h_var.get():.2f}/V:{self.sensitivity_v_var.get():.2f}"
+
+        self.params_info_var.set(f"参数: {rows}x{cols}, 间隙:{gap}%, {mode}, {sens_info}")
 
     # 保持原有的所有事件处理方法，但添加状态更新
     def _select_dataset(self) -> None:
@@ -696,7 +846,7 @@ class MainWindow:
         self._update_status_info()
 
     def _recommend_params(self) -> None:
-        """推荐参数"""
+        """推荐参数（修改：使用行列独立的灵敏度）"""
         if self.selected_polygon_idx == -1 or self.current_image is None:
             self.status_var.set("请先选择一个区域")
             return
@@ -718,17 +868,18 @@ class MainWindow:
             masked_image = cv2.bitwise_and(self.current_image, self.current_image, mask=mask)
             gray = cv2.cvtColor(masked_image, cv2.COLOR_BGR2GRAY)
 
-            # 推荐参数（传递方向增强设置和等间距先验设置）
+            # 推荐参数（传递行列独立的灵敏度）
             rows, cols, wave_data = self.wave_analyzer.analyze_with_perspective_correction(
                 gray, points,
                 contrast_factor=self.contrast_var.get(),
                 min_blocks=self.min_block_count_var.get(),
                 max_blocks=self.max_block_count_var.get(),
-                sensitivity=self.sensitivity_var.get(),
+                sensitivity_h=self.sensitivity_h_var.get(),  # 修改：水平方向灵敏度
+                sensitivity_v=self.sensitivity_v_var.get(),  # 修改：垂直方向灵敏度
                 border_margin=self.border_margin_var.get(),
                 split_mode=self.split_settings.mode,
                 enable_directional_enhancement=self.split_settings.enable_directional_enhancement,
-                use_equal_spacing_prior=self.equal_spacing_prior_var.get()  # 新增：传递等间距先验设置
+                use_equal_spacing_prior=self.equal_spacing_prior_var.get()
             )
 
             # 设置推荐参数
@@ -745,7 +896,8 @@ class MainWindow:
             enhancement_status = "方向增强" if self.split_settings.enable_directional_enhancement else "基础检测"
             spacing_status = "等间距优化" if self.equal_spacing_prior_var.get() else "无优化"
             margin = self.border_margin_var.get()
-            self.status_var.set(f"{mode_name}参数推荐: {rows}行x{cols}列 (边距:{margin}px, {enhancement_status}, {spacing_status})")
+            sens_info = f"H:{self.sensitivity_h_var.get():.2f}/V:{self.sensitivity_v_var.get():.2f}" if not self.sensitivity_linked_var.get() else f"{self.sensitivity_h_var.get():.2f}"
+            self.status_var.set(f"{mode_name}参数推荐: {rows}行x{cols}列 (边距:{margin}px, {enhancement_status}, {spacing_status}, 灵敏度:{sens_info})")
             self._update_status_info()
 
         except Exception as e:
@@ -882,13 +1034,13 @@ class MainWindow:
 
     def _debug_callback(self, h_proj, v_proj, h_internal_peaks, v_internal_peaks,
                         h_boundary_peaks, v_boundary_peaks, corrected_img, h_enhanced, v_enhanced,
-                        wave_data, border_margin, sensitivity):
-        """调试回调函数"""
+                        wave_data, border_margin, sensitivity_h, sensitivity_v):
+        """调试回调函数（修改：接收行列独立的灵敏度）"""
         if self.debug_window and self.debug_window.is_visible:
             self.debug_window.display_wave_analysis(
                 h_proj, v_proj, h_internal_peaks, v_internal_peaks,
                 h_boundary_peaks, v_boundary_peaks, corrected_img, h_enhanced, v_enhanced,
-                wave_data, border_margin, sensitivity)
+                wave_data, border_margin, sensitivity_h, sensitivity_v)
 
     # 图像显示相关方法
     def _display_image(self) -> None:
@@ -1101,7 +1253,7 @@ class MainWindow:
         self.status_var.set(f"方向增强功能已{status}")
 
     def _toggle_equal_spacing_prior(self) -> None:
-        """切换等间距先验功能（新增）"""
+        """切换等间距先验功能"""
         # 如果当前有选中区域且启用了自动推荐，重新分析
         if self.selected_polygon_idx != -1 and self.auto_recommend_var.get():
             self._recommend_params()
@@ -1131,7 +1283,7 @@ class MainWindow:
         messagebox.showinfo("方向增强功能说明", help_text)
 
     def _show_spacing_help(self) -> None:
-        """显示等间距先验帮助信息（新增）"""
+        """显示等间距先验帮助信息"""
         help_text = """等间距先验功能说明：
 
 启用时：
@@ -1182,13 +1334,15 @@ Ctrl+Z    - 还原配置
         about_text = """
 阵列分割标注工具
 
-版本: 2.1
+版本: 2.2
 功能: 智能分割太阳能电池板阵列标注
 
 主要特性：
 • 均匀分割和智能波峰分割
 • 自动参数推荐（基于prominence）
 • 等间距先验优化（可选）
+• 行列独立灵敏度调节
+• 调试窗口交互式阈值设置
 • 实时预览
 • 批量处理
 • 调试模式支持

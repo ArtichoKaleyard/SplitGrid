@@ -3,11 +3,11 @@ import tkinter as tk
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 import numpy as np
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Callable
 
 
 class DebugWindow:
-    """调试窗口类 - 适配prominence检测和等间距优化"""
+    """调试窗口类 - 适配prominence检测和等间距优化，支持交互式阈值设置"""
 
     def __init__(self, parent_window: tk.Tk):
         self.parent = parent_window
@@ -15,6 +15,7 @@ class DebugWindow:
         self.canvas: Optional[FigureCanvasTkAgg] = None
         self.figure: Optional[Figure] = None
         self.is_visible = False
+        self.threshold_click_callback: Optional[Callable] = None  # 阈值点击回调
 
     def create_window(self) -> None:
         """创建调试窗口"""
@@ -22,13 +23,16 @@ class DebugWindow:
             return
 
         self.window = tk.Toplevel(self.parent)
-        self.window.title("波形分析调试窗口 - Prominence检测 & 等间距优化")
+        self.window.title("波形分析调试窗口 - Prominence检测 & 等间距优化 (点击图表设置阈值)")
         self.window.geometry("1400x900")
 
         # 创建Figure和Canvas
         self.figure = Figure(figsize=(14, 9), dpi=100)
         self.canvas = FigureCanvasTkAgg(self.figure, master=self.window)
         self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+        # 绑定鼠标点击事件
+        self.canvas.mpl_connect('button_press_event', self._on_canvas_click)
 
         # 创建控制面板
         self._create_control_panel()
@@ -38,6 +42,35 @@ class DebugWindow:
 
         # 初始化为隐藏状态
         self.window.withdraw()
+
+    def set_threshold_click_callback(self, callback: Callable) -> None:
+        """设置阈值点击回调函数"""
+        self.threshold_click_callback = callback
+
+    def _on_canvas_click(self, event) -> None:
+        """处理canvas点击事件，用于交互式设置阈值"""
+        if event.inaxes is None or not self.current_data:
+            return
+
+        # 获取点击位置的y坐标（即阈值）
+        threshold_value = event.ydata
+        if threshold_value is None or threshold_value < 0:
+            return
+
+        # 判断点击的是哪个子图
+        ax = event.inaxes
+        direction = None
+
+        # 根据子图标题或位置判断方向
+        title = ax.get_title().lower()
+        if '水平' in title or 'horizontal' in title.lower():
+            direction = 'horizontal'
+        elif '垂直' in title or 'vertical' in title.lower():
+            direction = 'vertical'
+
+        if direction and self.threshold_click_callback:
+            self.threshold_click_callback(direction, threshold_value)
+            print(f"调试窗口: 点击设置{direction}方向阈值为 {threshold_value:.3f}")
 
     def _create_control_panel(self) -> None:
         """创建控制面板"""
@@ -59,6 +92,10 @@ class DebugWindow:
                        value="prominence", command=self.refresh_display).pack(side=tk.LEFT)
         tk.Radiobutton(mode_frame, text="优化对比", variable=self.display_mode,
                        value="optimization", command=self.refresh_display).pack(side=tk.LEFT)
+
+        # 交互提示
+        tk.Label(control_frame, text="| 提示: 点击投影图设置阈值",
+                fg="blue", font=("Arial", 9, "bold")).pack(side=tk.LEFT, padx=10)
 
         # 导出按钮
         tk.Button(control_frame, text="导出图像", command=self.export_figure).pack(side=tk.RIGHT, padx=5)
@@ -94,9 +131,11 @@ class DebugWindow:
                               h_boundary_peaks: List[Dict], v_boundary_peaks: List[Dict],
                               corrected_img: np.ndarray, h_enhanced: np.ndarray,
                               v_enhanced: np.ndarray, wave_data: Optional[Dict] = None,
-                              border_margin: int = 10, sensitivity: float = 0.5) -> None:
+                              border_margin: int = 10,
+                              sensitivity_h: float = 0.5,
+                              sensitivity_v: float = 0.5) -> None:
         """
-        显示波形分析结果，适配新的prominence检测
+        显示波形分析结果，适配新的prominence检测（支持行列独立灵敏度）
         """
         if not self.is_visible or self.figure is None:
             return
@@ -108,7 +147,9 @@ class DebugWindow:
             'h_boundary_peaks': h_boundary_peaks, 'v_boundary_peaks': v_boundary_peaks,
             'corrected_img': corrected_img, 'h_enhanced': h_enhanced,
             'v_enhanced': v_enhanced, 'wave_data': wave_data,
-            'border_margin': border_margin, 'sensitivity': sensitivity
+            'border_margin': border_margin,
+            'sensitivity_h': sensitivity_h,
+            'sensitivity_v': sensitivity_v
         }
 
         self.refresh_display()
@@ -164,7 +205,7 @@ class DebugWindow:
                                               data['h_internal_peaks'],
                                               data['h_boundary_peaks'],
                                               data.get('border_margin', 10),
-                                              data.get('sensitivity', 0.5),
+                                              data.get('sensitivity_h', 0.5),
                                               "水平投影 (Prominence检测)", "green")
 
         # 显示垂直投影和prominence检测
@@ -172,7 +213,7 @@ class DebugWindow:
                                               data['v_internal_peaks'],
                                               data['v_boundary_peaks'],
                                               data.get('border_margin', 10),
-                                              data.get('sensitivity', 0.5),
+                                              data.get('sensitivity_v', 0.5),
                                               "垂直投影 (Prominence检测)", "blue")
 
         # 显示分割结果概览
@@ -195,31 +236,31 @@ class DebugWindow:
         self._plot_detailed_prominence_analysis(ax1, data['h_proj'],
                                                 data['h_internal_peaks'],
                                                 data['h_boundary_peaks'],
-                                                data.get('sensitivity', 0.5),
+                                                data.get('sensitivity_h', 0.5),
                                                 "水平投影 Prominence 分析", "green")
 
         # 垂直投影详细prominence分析
         self._plot_detailed_prominence_analysis(ax2, data['v_proj'],
                                                 data['v_internal_peaks'],
                                                 data['v_boundary_peaks'],
-                                                data.get('sensitivity', 0.5),
+                                                data.get('sensitivity_v', 0.5),
                                                 "垂直投影 Prominence 分析", "blue")
 
         # 波形宽度分析
         self._plot_waveform_width_analysis(ax3, data['h_proj'],
                                            data['h_internal_peaks'],
-                                           data.get('sensitivity', 0.5),
+                                           data.get('sensitivity_h', 0.5),
                                            "水平方向波形宽度", "green")
 
         self._plot_waveform_width_analysis(ax4, data['v_proj'],
                                            data['v_internal_peaks'],
-                                           data.get('sensitivity', 0.5),
+                                           data.get('sensitivity_v', 0.5),
                                            "垂直方向波形宽度", "blue")
 
         self.figure.tight_layout()
 
     def _display_optimization_mode(self) -> None:
-        """优化对比模式（新增）：展示等间距优化前后的对比"""
+        """优化对比模式：展示等间距优化前后的对比"""
         self.figure.clear()
         data = self.current_data
 
@@ -261,7 +302,7 @@ class DebugWindow:
                                               data['h_internal_peaks'],
                                               data['h_boundary_peaks'],
                                               data.get('border_margin', 10),
-                                              data.get('sensitivity', 0.5),
+                                              data.get('sensitivity_h', 0.5),
                                               "水平投影分析", "green")
 
         # 显示垂直投影
@@ -269,7 +310,7 @@ class DebugWindow:
                                               data['v_internal_peaks'],
                                               data['v_boundary_peaks'],
                                               data.get('border_margin', 10),
-                                              data.get('sensitivity', 0.5),
+                                              data.get('sensitivity_v', 0.5),
                                               "垂直投影分析", "blue")
 
         self.figure.tight_layout()
@@ -354,13 +395,14 @@ class DebugWindow:
         rows_or_cols = total_internal + 1
 
         title_text = f"{title}\n"
-        title_text += f"灵敏度: {sensitivity} → Prominence阈值: {prominence_threshold:.3f}\n"
-        title_text += f"{total_internal}条内部线({complete_count}条补全), {total_boundary}条被排除 → {rows_or_cols}行/列"
+        title_text += f"灵敏度: {sensitivity:.2f} → Prominence阈值: {prominence_threshold:.3f}\n"
+        title_text += f"{total_internal}条内部线({complete_count}条补全), {total_boundary}条被排除 → {rows_or_cols}行/列\n"
+        title_text += "【点击图表纵坐标位置可直接设置阈值】"
 
-        ax.set_title(title_text)
+        ax.set_title(title_text, fontsize=9)
         ax.set_xlabel('位置')
         ax.set_ylabel('强度')
-        ax.legend(fontsize=8, loc='upper right')
+        ax.legend(fontsize=7, loc='upper right')
         ax.grid(True, alpha=0.3)
 
     def _plot_detailed_prominence_analysis(self, ax, projection: np.ndarray,
@@ -407,7 +449,7 @@ class DebugWindow:
         ax.axhline(y=median_prom, color='purple', linestyle='--', alpha=0.5,
                   label=f'中位Prominence: {median_prom:.3f}')
 
-        ax.set_title(f"{title}\n阈值={prominence_threshold:.3f} (公式: (1-灵敏度)×0.5)")
+        ax.set_title(f"{title}\n阈值={prominence_threshold:.3f} (公式: (1-灵敏度)×0.5)\n【点击图表设置阈值】", fontsize=9)
         ax.legend(fontsize=7)
         ax.grid(True, alpha=0.3)
 
@@ -461,13 +503,13 @@ class DebugWindow:
                    transform=ax.transAxes, fontsize=7, verticalalignment='top',
                    bbox=dict(boxstyle="round,pad=0.3", facecolor="lightyellow", alpha=0.8))
 
-        ax.set_title(f"{title}\n基于相对阈值的宽度测量")
+        ax.set_title(f"{title}\n基于相对阈值的宽度测量", fontsize=9)
         ax.legend(fontsize=8)
         ax.grid(True, alpha=0.3)
 
     def _plot_spacing_distribution(self, ax, internal_peaks: List[Dict],
                                    title: str, color: str) -> None:
-        """绘制间距分布直方图（新增）"""
+        """绘制间距分布直方图"""
         if len(internal_peaks) < 2:
             ax.text(0.5, 0.5, '波峰数量不足', ha='center', va='center', transform=ax.transAxes)
             ax.set_title(title)
@@ -511,7 +553,7 @@ class DebugWindow:
                fontsize=8, verticalalignment='top', horizontalalignment='right',
                bbox=dict(boxstyle='round,pad=0.5', facecolor='lightyellow', alpha=0.8))
 
-        ax.set_title(f"{title}\n变异系数={cv:.1f}% (越小越规则)")
+        ax.set_title(f"{title}\n变异系数={cv:.1f}% (越小越规则)", fontsize=9)
         ax.set_xlabel('间距 (像素)')
         ax.set_ylabel('频数')
         ax.legend(fontsize=8)
@@ -520,7 +562,7 @@ class DebugWindow:
     def _plot_optimization_markers(self, ax, projection: np.ndarray,
                                    internal_peaks: List[Dict],
                                    title: str, color: str) -> None:
-        """绘制优化标记（新增）：显示哪些峰被合并、补全"""
+        """绘制优化标记：显示哪些峰被合并、补全"""
         x_range = np.arange(len(projection))
         ax.plot(x_range, projection, 'b-', alpha=0.5, linewidth=1, label='投影信号')
 
@@ -560,7 +602,7 @@ class DebugWindow:
                fontsize=9, verticalalignment='top',
                bbox=dict(boxstyle='round,pad=0.5', facecolor='lightblue', alpha=0.8))
 
-        ax.set_title(title)
+        ax.set_title(title, fontsize=9)
         ax.set_xlabel('位置')
         ax.set_ylabel('强度')
         ax.legend(fontsize=8)
@@ -596,7 +638,7 @@ class DebugWindow:
         rows = len(h_lines) + 1
         cols = len(v_lines) + 1
 
-        ax.set_title(f'分割网格 (Prominence检测)\n{rows}行 × {cols}列 = {rows * cols}个区块')
+        ax.set_title(f'分割网格 (Prominence检测)\n{rows}行 × {cols}列 = {rows * cols}个区块', fontsize=9)
         ax.set_xlabel('宽度')
         ax.set_ylabel('高度')
         ax.grid(True, alpha=0.3)
