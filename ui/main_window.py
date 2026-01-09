@@ -87,6 +87,7 @@ class MainWindow:
         self.auto_recommend_var = tk.BooleanVar(value=self.split_settings.use_auto_recommend)
         self.split_mode_var = tk.StringVar(value=self.split_settings.mode)
         self.directional_enhancement_var = tk.BooleanVar(value=self.split_settings.enable_directional_enhancement)
+        self.equal_spacing_prior_var = tk.BooleanVar(value=True)  # 新增：等间距先验开关
 
         # 状态信息
         self.status_var = tk.StringVar(value="就绪")
@@ -290,7 +291,7 @@ class MainWindow:
 
         # 方向增强开关
         enhancement_frame = tk.Frame(options_frame, bg="#f8f8f8")
-        enhancement_frame.pack(fill=tk.X)
+        enhancement_frame.pack(fill=tk.X, pady=(0, 5))
 
         tk.Checkbutton(enhancement_frame, text="启用方向增强",
                        variable=self.directional_enhancement_var,
@@ -299,6 +300,19 @@ class MainWindow:
                        bg="#f8f8f8").pack(side=tk.LEFT)
 
         tk.Button(enhancement_frame, text="?", command=self._show_enhancement_help,
+                  font=("Arial", 8), width=3).pack(side=tk.RIGHT)
+
+        # 等间距先验开关（新增）
+        spacing_frame = tk.Frame(options_frame, bg="#f8f8f8")
+        spacing_frame.pack(fill=tk.X)
+
+        tk.Checkbutton(spacing_frame, text="启用等间距先验",
+                       variable=self.equal_spacing_prior_var,
+                       font=("Arial", 10),
+                       command=self._toggle_equal_spacing_prior,
+                       bg="#f8f8f8").pack(side=tk.LEFT)
+
+        tk.Button(spacing_frame, text="?", command=self._show_spacing_help,
                   font=("Arial", 8), width=3).pack(side=tk.RIGHT)
 
     def _create_basic_split_params_section(self, parent: tk.Widget) -> None:
@@ -704,7 +718,7 @@ class MainWindow:
             masked_image = cv2.bitwise_and(self.current_image, self.current_image, mask=mask)
             gray = cv2.cvtColor(masked_image, cv2.COLOR_BGR2GRAY)
 
-            # 推荐参数（传递方向增强设置）
+            # 推荐参数（传递方向增强设置和等间距先验设置）
             rows, cols, wave_data = self.wave_analyzer.analyze_with_perspective_correction(
                 gray, points,
                 contrast_factor=self.contrast_var.get(),
@@ -713,7 +727,8 @@ class MainWindow:
                 sensitivity=self.sensitivity_var.get(),
                 border_margin=self.border_margin_var.get(),
                 split_mode=self.split_settings.mode,
-                enable_directional_enhancement=self.split_settings.enable_directional_enhancement
+                enable_directional_enhancement=self.split_settings.enable_directional_enhancement,
+                use_equal_spacing_prior=self.equal_spacing_prior_var.get()  # 新增：传递等间距先验设置
             )
 
             # 设置推荐参数
@@ -728,8 +743,9 @@ class MainWindow:
 
             mode_name = "智能波峰" if self.split_settings.mode == self.settings.SPLIT_MODE_WAVE_BASED else "透视矫正"
             enhancement_status = "方向增强" if self.split_settings.enable_directional_enhancement else "基础检测"
+            spacing_status = "等间距优化" if self.equal_spacing_prior_var.get() else "无优化"
             margin = self.border_margin_var.get()
-            self.status_var.set(f"{mode_name}参数推荐: {rows}行x{cols}列 (边距:{margin}px, {enhancement_status})")
+            self.status_var.set(f"{mode_name}参数推荐: {rows}行x{cols}列 (边距:{margin}px, {enhancement_status}, {spacing_status})")
             self._update_status_info()
 
         except Exception as e:
@@ -1084,6 +1100,15 @@ class MainWindow:
         status = "启用" if self.split_settings.enable_directional_enhancement else "禁用"
         self.status_var.set(f"方向增强功能已{status}")
 
+    def _toggle_equal_spacing_prior(self) -> None:
+        """切换等间距先验功能（新增）"""
+        # 如果当前有选中区域且启用了自动推荐，重新分析
+        if self.selected_polygon_idx != -1 and self.auto_recommend_var.get():
+            self._recommend_params()
+
+        status = "启用" if self.equal_spacing_prior_var.get() else "禁用"
+        self.status_var.set(f"等间距先验功能已{status}")
+
     def _show_enhancement_help(self) -> None:
         """显示方向增强帮助信息"""
         help_text = """方向增强功能说明：
@@ -1104,6 +1129,28 @@ class MainWindow:
 • 可以切换对比效果后选择最佳设置
 """
         messagebox.showinfo("方向增强功能说明", help_text)
+
+    def _show_spacing_help(self) -> None:
+        """显示等间距先验帮助信息（新增）"""
+        help_text = """等间距先验功能说明：
+
+启用时：
+• 自动合并距离过近的波峰（去除毛刺）
+• 基于中位数间距剔除异常波峰
+• 可能补全明显缺失的网格线
+• 适用于标准的等间距电池板阵列
+
+禁用时：
+• 保留所有检测到的波峰
+• 适用于非等距或特殊布局的阵列
+• 避免对不规则网格的错误优化
+
+建议：
+• 对于标准太阳能板（等间距），建议启用
+• 对于特殊布局或间距不均的阵列，建议禁用
+• 如果自动优化效果不佳，可关闭后手动调整
+"""
+        messagebox.showinfo("等间距先验功能说明", help_text)
 
     def _show_shortcuts_help(self) -> None:
         """显示快捷键帮助"""
@@ -1135,12 +1182,13 @@ Ctrl+Z    - 还原配置
         about_text = """
 阵列分割标注工具
 
-版本: 2.0
+版本: 2.1
 功能: 智能分割太阳能电池板阵列标注
 
 主要特性：
 • 均匀分割和智能波峰分割
-• 自动参数推荐
+• 自动参数推荐（基于prominence）
+• 等间距先验优化（可选）
 • 实时预览
 • 批量处理
 • 调试模式支持

@@ -25,10 +25,13 @@ class WaveAnalyzer:
                                             sensitivity: float = 0.5,
                                             border_margin: int = 10,
                                             split_mode: str = "uniform",
-                                            enable_directional_enhancement: bool = False) -> Tuple[
+                                            enable_directional_enhancement: bool = False,
+                                            use_equal_spacing_prior: bool = True) -> Tuple[
         int, int, Optional[dict]]:
         """
         修复版：统一投影计算逻辑，不管是否启用方向增强都使用一致的处理
+        新增参数：
+            use_equal_spacing_prior: 是否使用等间距先验进行波峰优化，默认True
         """
         try:
             # 1. 透视矫正
@@ -67,17 +70,25 @@ class WaveAnalyzer:
             h_proj_smooth = self.normalize_and_smooth_projection(h_proj)
             v_proj_smooth = self.normalize_and_smooth_projection(v_proj)
 
-            # 5. 波峰检测
-            h_peaks = self.detect_peaks_with_position(h_proj_smooth, sensitivity)
-            v_peaks = self.detect_peaks_with_position(v_proj_smooth, sensitivity)
+            # 5. 波峰检测（改进版：使用prominence）
+            h_peaks = self.detect_peaks_with_prominence(h_proj_smooth, sensitivity)
+            v_peaks = self.detect_peaks_with_prominence(v_proj_smooth, sensitivity)
 
-            # 6. 严格边界过滤
+            # 6. 后处理：基于等间距先验优化波峰（可选）
+            if use_equal_spacing_prior:
+                print("应用等间距先验优化...")
+                h_peaks = self.refine_peaks_by_grid_logic(h_peaks, h_proj_smooth)
+                v_peaks = self.refine_peaks_by_grid_logic(v_peaks, v_proj_smooth)
+            else:
+                print("跳过等间距先验优化")
+
+            # 7. 严格边界过滤
             h_internal_peaks, h_boundary_peaks = self.strict_boundary_filter(
                 h_peaks, len(h_proj_smooth), border_margin)
             v_internal_peaks, v_boundary_peaks = self.strict_boundary_filter(
                 v_peaks, len(v_proj_smooth), border_margin)
 
-            # 7. 根据分割模式处理结果
+            # 8. 根据分割模式处理结果
             if split_mode == "wave_based":
                 rows = len(h_internal_peaks) + 1
                 cols = len(v_internal_peaks) + 1
@@ -101,7 +112,7 @@ class WaveAnalyzer:
                 cols = max(min_blocks, min(max_blocks, cols))
                 wave_data = None
 
-            # 8. 调试显示
+            # 9. 调试显示
             if self.debug_mode and self.debug_callback:
                 self.debug_callback(
                     h_proj_smooth, v_proj_smooth,
@@ -111,7 +122,8 @@ class WaveAnalyzer:
                     wave_data, border_margin, sensitivity)
 
             enhancement_status = "启用" if enable_directional_enhancement else "禁用"
-            print(f"波形分析结果 ({split_mode}模式, 方向增强: {enhancement_status}):")
+            prior_status = "启用" if use_equal_spacing_prior else "禁用"
+            print(f"波形分析结果 ({split_mode}模式, 方向增强: {enhancement_status}, 等间距先验: {prior_status}):")
             print(f"  边界设置: {border_margin}像素边距")
             print(f"  水平方向: {len(h_internal_peaks)}条内部网格线, {len(h_boundary_peaks)}条边界线")
             print(f"  垂直方向: {len(v_internal_peaks)}条内部网格线, {len(v_boundary_peaks)}条边界线")
@@ -124,6 +136,178 @@ class WaveAnalyzer:
             import traceback
             traceback.print_exc()
             return min_blocks, min_blocks, None
+
+    def detect_peaks_with_prominence(self, signal: np.ndarray, sensitivity: float) -> List[Dict]:
+        """
+        改进版波峰检测：使用prominence（显著性）代替绝对高度阈值
+
+        参数:
+            signal: 归一化后的投影信号 (0-1范围)
+            sensitivity: 灵敏度 (0-1)，值越小检测越严格
+
+        返回:
+            波峰信息列表
+        """
+        # 1. 计算prominence阈值（与sensitivity成反比）
+        # sensitivity=0.1 -> prominence=0.45（严格），sensitivity=0.9 -> prominence=0.05（宽松）
+        prominence_threshold = max(0.01, (1.0 - sensitivity) * 0.5)
+
+        # 2. 动态计算最小距离（首次粗检测）
+        # 假设至少有2个波峰，估算最小可能间距
+        estimated_min_distance = max(3, len(signal) // 50)
+
+        # 3. 使用prominence进行检测
+        peaks, properties = find_peaks(
+            signal,
+            prominence=prominence_threshold,  # 使用prominence代替height
+            distance=estimated_min_distance,
+            width=1
+        )
+
+        if len(peaks) == 0:
+            print(f"未检测到波峰 (prominence阈值={prominence_threshold:.3f})")
+            return []
+
+        # 4. 构建波峰数据（保留prominence信息）
+        peak_data = []
+        prominences = properties['prominences']
+
+        for i, peak_pos in enumerate(peaks):
+            height = signal[peak_pos]
+            prominence = prominences[i]
+
+            # 计算波峰宽度区域（基于prominence的基线）
+            # 使用相对阈值：peak_height - prominence/2
+            rel_threshold = height - prominence / 2
+
+            start_pos = peak_pos
+            end_pos = peak_pos
+
+            # 向左寻找边界
+            while start_pos > 0 and signal[start_pos] > rel_threshold:
+                start_pos -= 1
+
+            # 向右寻找边界
+            while end_pos < len(signal) - 1 and signal[end_pos] > rel_threshold:
+                end_pos += 1
+
+            peak_data.append({
+                'position': int(peak_pos),
+                'height': float(height),
+                'prominence': float(prominence),  # 新增：显著性
+                'start': int(start_pos),
+                'end': int(end_pos),
+                'width': int(end_pos - start_pos),
+                'threshold': float(rel_threshold)  # 相对阈值
+            })
+
+        print(f"检测到 {len(peak_data)} 个波峰 (prominence阈值={prominence_threshold:.3f}, 灵敏度={sensitivity})")
+        print(f"  波峰位置: {[p['position'] for p in peak_data]}")
+        # 提取所有波峰的显著性值，并格式化为3位小数
+        prominences = [f"{p['prominence']:.3f}" for p in peak_data]
+        print(f"  波峰显著性: {prominences}")
+
+        return peak_data
+
+    def refine_peaks_by_grid_logic(self, peaks: List[Dict], signal: np.ndarray) -> List[Dict]:
+        """
+        基于网格逻辑优化波峰：合并毛刺、补全缺失
+
+        策略：
+        1. 合并距离过近的波峰（宽波峰分裂问题）
+        2. 基于众数间距剔除异常值
+        3. (可选) 根据等间距模式补全缺失波峰
+        """
+        if len(peaks) < 2:
+            return peaks
+
+        # ===== 步骤1: 合并距离过近的相邻波峰 =====
+        merged_peaks = []
+        i = 0
+        while i < len(peaks):
+            current_peak = peaks[i]
+
+            # 检查是否与下一个波峰过近
+            if i + 1 < len(peaks):
+                next_peak = peaks[i + 1]
+                distance = next_peak['position'] - current_peak['position']
+                avg_width = (current_peak['width'] + next_peak['width']) / 2
+
+                # 如果距离小于平均宽度的1.2倍，认为是同一个波峰
+                if distance < avg_width * 1.2:
+                    print(f"  合并波峰: 位置{current_peak['position']}和{next_peak['position']} (距离={distance:.1f} < {avg_width*1.2:.1f})")
+                    # 保留prominence更高的那个
+                    if current_peak['prominence'] >= next_peak['prominence']:
+                        merged_peaks.append(current_peak)
+                    else:
+                        merged_peaks.append(next_peak)
+                    i += 2  # 跳过下一个
+                    continue
+
+            merged_peaks.append(current_peak)
+            i += 1
+
+        if len(merged_peaks) < 2:
+            return merged_peaks
+
+        # ===== 步骤2: 基于众数间距剔除异常值 =====
+        # 计算相邻波峰间距
+        gaps = [merged_peaks[i+1]['position'] - merged_peaks[i]['position']
+                for i in range(len(merged_peaks) - 1)]
+
+        if len(gaps) == 0:
+            return merged_peaks
+
+        # 计算中位数间距（比众数更稳健）
+        median_gap = np.median(gaps)
+        std_gap = np.std(gaps)
+
+        print(f"  间距统计: 中位数={median_gap:.1f}, 标准差={std_gap:.1f}")
+
+        # 过滤异常近的波峰
+        filtered_peaks = [merged_peaks[0]]  # 保留第一个
+        for i in range(1, len(merged_peaks)):
+            current_gap = merged_peaks[i]['position'] - filtered_peaks[-1]['position']
+
+            # 如果间距小于中位数的30%，认为是噪声
+            if current_gap < median_gap * 0.3:
+                print(f"  剔除异常近波峰: 位置{merged_peaks[i]['position']} (间距={current_gap:.1f} < {median_gap*0.3:.1f})")
+                # 保留prominence更高的
+                if merged_peaks[i]['prominence'] > filtered_peaks[-1]['prominence']:
+                    filtered_peaks[-1] = merged_peaks[i]
+            else:
+                filtered_peaks.append(merged_peaks[i])
+
+        # ===== 步骤3: (可选) 补全明显缺失的波峰 =====
+        # 检查是否存在间距约为median_gap整数倍的情况
+        补全_peaks = []
+        for i in range(len(filtered_peaks)):
+            补全_peaks.append(filtered_peaks[i])
+
+            if i + 1 < len(filtered_peaks):
+                gap = filtered_peaks[i+1]['position'] - filtered_peaks[i]['position']
+                # 如果间距是中位数的1.8-2.2倍，说明中间可能漏检了1个
+                if 1.8 * median_gap < gap < 2.2 * median_gap:
+                    missing_pos = int((filtered_peaks[i]['position'] + filtered_peaks[i+1]['position']) / 2)
+                    print(f"  补全缺失波峰: 位置{missing_pos} (间距={gap:.1f} ≈ 2×{median_gap:.1f})")
+
+                    # 创建虚拟波峰（从信号中提取真实高度）
+                    补全_peaks.append({
+                        'position': missing_pos,
+                        'height': float(signal[missing_pos]),
+                        'prominence': median_gap * 0.1,  # 赋予较低prominence
+                        'start': missing_pos - int(median_gap * 0.2),
+                        'end': missing_pos + int(median_gap * 0.2),
+                        'width': int(median_gap * 0.4),
+                        'threshold': 0.0,
+                        'is_补全': True
+                    })
+
+        # 重新排序
+        补全_peaks.sort(key=lambda x: x['position'])
+
+        print(f"  优化结果: {len(peaks)} -> {len(merged_peaks)} -> {len(filtered_peaks)} -> {len(补全_peaks)} 个波峰")
+        return 补全_peaks
 
     def apply_directional_morphology_fixed(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -199,7 +383,8 @@ class WaveAnalyzer:
             # 严格判断：只有完全在内部区域的波峰才被认为是内部网格线
             if border_margin <= center <= signal_length - border_margin:
                 internal_peaks.append(peak)
-                print(f"  峰值#{i + 1} @{center}: 内部网格线 ✓")
+                补全_flag = " (补全)" if peak.get('is_补全', False) else ""
+                print(f"  峰值#{i + 1} @{center}: 内部网格线{补全_flag} ✓")
             else:
                 boundary_peaks.append(peak)
                 print(f"  峰值#{i + 1} @{center}: 边界线 (排除) ✗")
@@ -260,49 +445,6 @@ class WaveAnalyzer:
         except Exception as e:
             print(f"透视矫正失败: {str(e)}")
             return None, None, None
-
-    def detect_peaks_with_position(self, signal: np.ndarray, sensitivity: float) -> List[Dict]:
-        """
-        检测波峰并返回详细位置信息
-        """
-        # 计算自适应阈值
-        threshold = self.calculate_adaptive_threshold(signal, sensitivity)
-
-        # 使用scipy的find_peaks函数
-        peaks, properties = find_peaks(signal,
-                                       height=threshold,
-                                       distance=max(1, len(signal) // 50),
-                                       width=1)
-
-        peak_data = []
-        for i, peak_pos in enumerate(peaks):
-            # 获取波峰的详细信息
-            height = signal[peak_pos]
-
-            # 计算波峰的起始和结束位置（基于阈值交点）
-            start_pos = peak_pos
-            end_pos = peak_pos
-
-            # 向左寻找与阈值的交点
-            while start_pos > 0 and signal[start_pos] > threshold:
-                start_pos -= 1
-
-            # 向右寻找与阈值的交点
-            while end_pos < len(signal) - 1 and signal[end_pos] > threshold:
-                end_pos += 1
-
-            peak_data.append({
-                'position': int(peak_pos),
-                'height': float(height),
-                'start': int(start_pos),
-                'end': int(end_pos),
-                'width': int(end_pos - start_pos),
-                'threshold': float(threshold)
-            })
-
-        print(f"使用灵敏度 {sensitivity} 计算阈值 {threshold:.3f}")
-        print(f"检测到 {len(peak_data)} 个波峰: {[p['position'] for p in peak_data]}")
-        return peak_data
 
     def order_quadrilateral_points(self, points: np.ndarray) -> np.ndarray:
         """对四边形的点进行排序，确保按照左上、右上、右下、左下的顺序"""
