@@ -13,6 +13,7 @@ from utils.file_manager import FileManager
 from utils.coordinate_converter import CoordinateConverter
 from core.wave_analyzer import WaveAnalyzer
 from core.polygon_splitter import PolygonSplitter
+from core.batch_splitter import BatchSplitter
 from ui.debug_window import DebugWindow
 
 
@@ -29,6 +30,21 @@ class MainWindow:
         self.coordinate_converter = CoordinateConverter()
         self.wave_analyzer = WaveAnalyzer()
         self.polygon_splitter = PolygonSplitter()
+
+        # 初始化批量分割器
+        self.batch_splitter = BatchSplitter(self.wave_analyzer, self.polygon_splitter)
+
+        # 批量选择相关
+        self.selected_polygon_indices: List[int] = []  # 多选列表
+        self.is_shift_pressed = False
+        self.selection_rect_start: Optional[Tuple[int, int]] = None
+        self.selection_rect_end: Optional[Tuple[int, int]] = None
+        self.selection_rect_id: Optional[int] = None
+
+        # 批量预览
+        self.batch_preview_results: List[List[Dict[str, Any]]] = []  # 每个区块的分割结果
+        self.batch_analysis_results: List[Dict[str, Any]] = []  # 分析结果
+        self.excluded_indices: set = set()  # 排除的区块索引
 
         # 设置调试模式
         self.debug_mode = debug_mode
@@ -261,6 +277,8 @@ class MainWindow:
 
     def _create_all_parameters(self, parent: tk.Widget) -> None:
         """在右侧面板创建所有参数设置"""
+        # 批量操作区域
+        self._create_batch_control_section(parent)
 
         # 分割模式设置
         self._create_split_mode_section_right(parent)
@@ -432,6 +450,66 @@ class MainWindow:
 
         # 边界边距
         self._create_param_row_right(smart_frame, "边界边距:", self.border_margin_var, 0, 50, 1)
+
+    def _create_batch_control_section(self, parent: tk.Widget) -> None:
+        """创建批量操作控制区域"""
+        batch_frame = tk.LabelFrame(parent, text="批量分割操作", padx=8, pady=8,
+                                    font=("Arial", 11, "bold"), bg="#f8f8f8")
+        batch_frame.pack(fill=tk.X, pady=(0, 10))
+
+        # 选择状态显示
+        self.batch_status_var = tk.StringVar(value="未选择区块")
+        tk.Label(batch_frame, textvariable=self.batch_status_var,
+                 font=("Arial", 10), bg="#f8f8f8", fg="blue").pack(fill=tk.X, pady=(0, 5))
+
+        # 选择按钮组
+        select_frame = tk.Frame(batch_frame, bg="#f8f8f8")
+        select_frame.pack(fill=tk.X, pady=(0, 8))
+
+        tk.Button(select_frame, text="全选", command=self._select_all_polygons,
+                  font=("Arial", 9), width=10).pack(side=tk.LEFT, padx=(0, 4))
+        tk.Button(select_frame, text="清除选择", command=self._clear_selection,
+                  font=("Arial", 9), width=10).pack(side=tk.LEFT, padx=(4, 0))
+
+        # 批量分析选项
+        analysis_frame = tk.LabelFrame(batch_frame, text="批量分析选项",
+                                       font=("Arial", 9, "bold"), bg="#f8f8f8")
+        analysis_frame.pack(fill=tk.X, pady=(8, 0))
+
+        # 分析模式
+        mode_frame = tk.Frame(analysis_frame, bg="#f8f8f8")
+        mode_frame.pack(fill=tk.X, pady=5)
+
+        self.batch_mode_var = tk.StringVar(value="vote")
+        tk.Radiobutton(mode_frame, text="智能投票", variable=self.batch_mode_var,
+                       value="vote", font=("Arial", 9), bg="#f8f8f8").pack(side=tk.LEFT)
+        tk.Radiobutton(mode_frame, text="统一参数", variable=self.batch_mode_var,
+                       value="uniform", font=("Arial", 9), bg="#f8f8f8").pack(side=tk.LEFT, padx=(10, 0))
+
+        # 并行设置
+        parallel_frame = tk.Frame(analysis_frame, bg="#f8f8f8")
+        parallel_frame.pack(fill=tk.X, pady=5)
+
+        tk.Label(parallel_frame, text="并行线程数:", font=("Arial", 9),
+                 bg="#f8f8f8").pack(side=tk.LEFT)
+        self.max_workers_var = tk.IntVar(value=4)
+        tk.Spinbox(parallel_frame, from_=1, to=8, textvariable=self.max_workers_var,
+                   width=5, font=("Arial", 9)).pack(side=tk.LEFT, padx=(5, 0))
+
+        # 主要操作按钮
+        action_frame = tk.Frame(batch_frame, bg="#f8f8f8")
+        action_frame.pack(fill=tk.X, pady=(10, 0))
+
+        tk.Button(action_frame, text="📊 批量分析", command=self._batch_analyze,
+                  font=("Arial", 11, "bold"), bg="#2196F3", fg="white",
+                  height=2).pack(fill=tk.X, pady=(0, 4))
+
+        tk.Button(action_frame, text="✓ 确认应用", command=self._apply_batch_split,
+                  font=("Arial", 11, "bold"), bg="#4CAF50", fg="white",
+                  height=2).pack(fill=tk.X, pady=(0, 4))
+
+        tk.Button(action_frame, text="✗ 放弃结果", command=self._cancel_batch_operation,
+                  font=("Arial", 10), bg="#f44336", fg="white").pack(fill=tk.X)
 
     def _toggle_force_invert(self):
         """切换波形翻转状态"""
@@ -713,13 +791,18 @@ class MainWindow:
 
         # 绑定事件
         self.canvas.bind("<Configure>", self._resize_image)
-        self.canvas.bind("<Button-1>", self._canvas_click)
+        # self.canvas.bind("<Button-1>", self._canvas_click)
         self.canvas.bind("<MouseWheel>", self._on_mouse_wheel)
         self.canvas.bind("<Button-4>", self._on_mouse_wheel)
         self.canvas.bind("<Button-5>", self._on_mouse_wheel)
         self.canvas.bind("<ButtonPress-3>", self._start_pan)
         self.canvas.bind("<B3-Motion>", self._pan_image)
         self.canvas.bind("<ButtonRelease-3>", self._end_pan)
+
+        # 添加框选绑定
+        self.canvas.bind("<ButtonPress-1>", self._canvas_press)
+        self.canvas.bind("<B1-Motion>", self._canvas_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._canvas_release)
 
     def _setup_shortcuts(self) -> None:
         """设置快捷键"""
@@ -737,6 +820,15 @@ class MainWindow:
         self.root.bind("<r>", lambda e: self._reset_zoom())
         if self.debug_mode:
             self.root.bind("<d>", lambda e: self._toggle_debug_window())
+
+        # 批量操作快捷键
+        self.root.bind("<Shift_L>", lambda e: setattr(self, 'is_shift_pressed', True))
+        self.root.bind("<Shift_R>", lambda e: setattr(self, 'is_shift_pressed', True))
+        self.root.bind("<KeyRelease-Shift_L>", lambda e: setattr(self, 'is_shift_pressed', False))
+        self.root.bind("<KeyRelease-Shift_R>", lambda e: setattr(self, 'is_shift_pressed', False))
+
+        self.root.bind("<Control-a>", lambda e: self._select_all_polygons())
+        self.root.bind("<Escape>", lambda e: self._clear_selection())
 
     # === 改进4：实现步骤级撤回/重做 ===
 
@@ -1275,7 +1367,7 @@ class MainWindow:
         self.coordinate_converter.update_transform(scale, offset_x, offset_y)
 
     def _draw_vector_grid(self) -> None:
-        """在canvas上绘制矢量化的网格线"""
+        """在canvas上绘制矢量化的网格线 - 修正版"""
         # 清除之前的网格
         for item in self.grid_canvas_items:
             self.canvas.delete(item)
@@ -1296,72 +1388,207 @@ class MainWindow:
                     canvas_x, canvas_y = self.coordinate_converter.image_to_canvas(point[0], point[1])
                     canvas_points.extend([canvas_x, canvas_y])
 
-                if len(canvas_points) >= 6:  # 至少3个点
-                    color = "#00FF00" if i == self.selected_polygon_idx else "#0000FF"  # 绿色选中，蓝色未选中
+                if len(canvas_points) >= 6:
+                    # 判断颜色：优先级 批量排除 > 批量选中 > 单选 > 未选中
+                    if i in self.excluded_indices:
+                        color = "#FF6B6B"  # 红色：批量已排除
+                    elif i in self.selected_polygon_indices:
+                        color = "#00FF00"  # 绿色：批量已选中
+                    elif i == self.selected_polygon_idx:
+                        color = "#00FF00"  # 绿色：单选模式
+                    else:
+                        color = "#0000FF"  # 蓝色：未选中
 
-                    # 绘制多边形边框
                     item = self.canvas.create_polygon(canvas_points, outline=color,
                                                       fill="", width=line_thickness)
                     self.grid_canvas_items.append(item)
 
-        # 绘制预览分割网格
-        for poly in self.preview_polygons:
-            points = poly["points"]
-            canvas_points = []
+        # 绘制单选预览网格（橙色）
+        if self.preview_polygons and self.selected_polygon_idx != -1:
+            for poly in self.preview_polygons:
+                points = poly["points"]
+                canvas_points = []
 
-            for point in points:
-                canvas_x, canvas_y = self.coordinate_converter.image_to_canvas(point[0], point[1])
-                canvas_points.extend([canvas_x, canvas_y])
+                for point in points:
+                    canvas_x, canvas_y = self.coordinate_converter.image_to_canvas(point[0], point[1])
+                    canvas_points.extend([canvas_x, canvas_y])
 
-            if len(canvas_points) >= 6:  # 至少3个点
-                # 绘制分割网格（橙色）
-                item = self.canvas.create_polygon(canvas_points, outline="#FFA500",
-                                                  fill="", width=line_thickness)
-                self.grid_canvas_items.append(item)
+                if len(canvas_points) >= 6:
+                    item = self.canvas.create_polygon(canvas_points, outline="#FFA500",
+                                                      fill="", width=line_thickness)
+                    self.grid_canvas_items.append(item)
+
+        # 绘制批量预览网格（紫色）
+        if self.batch_preview_results:
+            for i, (idx, result) in enumerate(zip(self.selected_polygon_indices, self.batch_preview_results)):
+                if idx in self.excluded_indices:
+                    continue  # 跳过已排除的
+
+                for poly in result:
+                    points = poly["points"]
+                    canvas_points = []
+
+                    for point in points:
+                        canvas_x, canvas_y = self.coordinate_converter.image_to_canvas(point[0], point[1])
+                        canvas_points.extend([canvas_x, canvas_y])
+
+                    if len(canvas_points) >= 6:
+                        # 批量预览用紫色区分
+                        item = self.canvas.create_polygon(canvas_points, outline="#9C27B0",
+                                                          fill="", width=line_thickness)
+                        self.grid_canvas_items.append(item)
 
     def _resize_image(self, event: Optional[tk.Event] = None) -> None:
         """窗口大小改变时重新显示图像"""
         if self.current_image is not None:
             self._display_image()
 
+        # 鼠标交互事件
+
     def _canvas_click(self, event: tk.Event) -> None:
-        """画布点击事件"""
+        """画布点击事件 - 修正版：保持单选能力"""
         if not self.current_labels:
             return
 
         # 转换坐标
         img_x, img_y = self.coordinate_converter.canvas_to_image(event.x, event.y)
 
-        # 检查是否点击在多边形内
-        selected = False
+        # 检查点击的多边形
+        clicked_idx = -1
         for i, shape in enumerate(self.current_labels.get("shapes", [])):
             if shape["shape_type"] == "polygon":
                 points = np.array(shape["points"], dtype=np.int32)
                 if cv2.pointPolygonTest(points, (img_x, img_y), False) >= 0:
-                    if self.selected_polygon_idx != i:
-                        self.selected_polygon_idx = i
-
-                        # === 新增：切换区域时自动重置翻转状态 ===
-                        self.force_invert_var.set(False)
-                        self._update_invert_button_style()
-                        self.status_var.set(f"已选择区域: {shape['label']} (翻转已重置)")
-
-                        # 如果启用了自动推荐，更新参数
-                        if self.auto_recommend_var.get():
-                            self._recommend_params()
-                        else:
-                            self._update_preview()
-                    selected = True
+                    clicked_idx = i
                     break
 
-        if not selected and self.selected_polygon_idx != -1:
-            # 清除选择
-            self.selected_polygon_idx = -1
-            self.preview_polygons = []
-            self.status_var.set("未选择任何区域")
+        if clicked_idx == -1:
+            # 没点中任何区域
+            if not self.is_shift_pressed:
+                # 清空所有选择（包括批量和单选）
+                if self.selected_polygon_indices or self.selected_polygon_idx != -1:
+                    self._clear_selection()
+            return
+
+        # === 核心逻辑：区分单选和多选模式 ===
+        if self.is_shift_pressed:
+            # Shift按下：进入/维持批量模式
+            if self.selected_polygon_idx != -1:
+                # 之前是单选模式，切换到批量模式
+                self.selected_polygon_indices = [self.selected_polygon_idx]
+                self.selected_polygon_idx = -1
+                self.preview_polygons = []  # 清空单选预览
+
+            # 切换选择状态
+            if clicked_idx in self.selected_polygon_indices:
+                self.selected_polygon_indices.remove(clicked_idx)
+            else:
+                self.selected_polygon_indices.append(clicked_idx)
+
+            self._update_batch_status()
             self._display_image()
 
-        # 鼠标交互事件
+        else:
+            # 没按Shift：单选模式
+            if self.selected_polygon_indices:
+                # 清空批量选择
+                self.selected_polygon_indices.clear()
+                self.batch_preview_results.clear()
+                self.batch_analysis_results.clear()
+                self.excluded_indices.clear()
+
+            # 选中单个区块
+            self.selected_polygon_idx = clicked_idx
+            self.force_invert_var.set(False)
+            self._update_invert_button_style()
+
+            # 触发单选逻辑
+            if self.auto_recommend_var.get():
+                self._recommend_params()
+            else:
+                self._update_preview()
+
+            shape = self.current_labels["shapes"][clicked_idx]
+            self.status_var.set(f"已选择区域: {shape['label']} (单选模式)")
+            self._display_image()
+
+    def _canvas_press(self, event: tk.Event) -> None:
+        """鼠标按下事件"""
+        if self.is_shift_pressed:
+            # Shift按下：记录起点，此时不确定是【点击】还是【框选】，留给 Release 判断
+            self.selection_rect_start = (event.x, event.y)
+            # 重置终点
+            self.selection_rect_end = None
+        else:
+            # 没按Shift：直接触发普通点击逻辑（单选）
+            self._canvas_click(event)
+
+    def _canvas_drag(self, event: tk.Event) -> None:
+        """框选拖拽"""
+        if self.is_shift_pressed and self.selection_rect_start:
+            self.selection_rect_end = (event.x, event.y)
+
+            # 绘制选择框
+            if self.selection_rect_id:
+                self.canvas.delete(self.selection_rect_id)
+
+            x1, y1 = self.selection_rect_start
+            x2, y2 = self.selection_rect_end
+            self.selection_rect_id = self.canvas.create_rectangle(
+                x1, y1, x2, y2, outline="yellow", width=3, dash=(5, 5)
+            )
+
+    def _canvas_release(self, event: tk.Event) -> None:
+        """鼠标释放事件：处理Shift点击或完成框选"""
+        if self.is_shift_pressed and self.selection_rect_start:
+
+            # 1. 计算鼠标移动距离
+            dx = abs(event.x - self.selection_rect_start[0])
+            dy = abs(event.y - self.selection_rect_start[1])
+
+            # === 新增逻辑：如果移动距离极小，视为【Shift+单击】 ===
+            if dx < 5 and dy < 5:
+                # 清除可能画出的小框（如果有的话）
+                if self.selection_rect_id:
+                    self.canvas.delete(self.selection_rect_id)
+                    self.selection_rect_id = None
+
+                # 手动调用点击逻辑，_canvas_click 内部已有处理 Shift 的逻辑（加/减选）
+                self._canvas_click(event)
+
+            # === 原有逻辑：如果移动距离较大，视为【框选】 ===
+            elif self.selection_rect_end:
+                # 计算框选范围（图像坐标）
+                x1, y1 = self.coordinate_converter.canvas_to_image(*self.selection_rect_start)
+                x2, y2 = self.coordinate_converter.canvas_to_image(*self.selection_rect_end)
+
+                min_x, max_x = min(x1, x2), max(x1, x2)
+                min_y, max_y = min(y1, y2), max(y1, y2)
+
+                # 检查哪些多边形在框选范围内
+                for i, shape in enumerate(self.current_labels.get("shapes", [])):
+                    if shape["shape_type"] == "polygon":
+                        points = np.array(shape["points"], dtype=np.float32)
+                        # 检查多边形中心是否在框内
+                        center_x = np.mean(points[:, 0])
+                        center_y = np.mean(points[:, 1])
+
+                        if min_x <= center_x <= max_x and min_y <= center_y <= max_y:
+                            # 避免重复添加
+                            if i not in self.selected_polygon_indices:
+                                self.selected_polygon_indices.append(i)
+
+                # 清除选择框
+                if self.selection_rect_id:
+                    self.canvas.delete(self.selection_rect_id)
+                    self.selection_rect_id = None
+
+                self._update_batch_status()
+                self._display_image()
+
+            # 重置状态
+            self.selection_rect_start = None
+            self.selection_rect_end = None
 
     def _on_mouse_wheel(self, event: tk.Event) -> None:
         """鼠标滚轮事件"""
@@ -1434,6 +1661,346 @@ class MainWindow:
 
         status = "启用" if self.equal_spacing_prior_var.get() else "禁用"
         self.status_var.set(f"等间距先验功能已{status}")
+
+    def _select_all_polygons(self) -> None:
+        """全选所有多边形"""
+        if not self.current_labels:
+            return
+
+        self.selected_polygon_indices = [
+            i for i, shape in enumerate(self.current_labels["shapes"])
+            if shape["shape_type"] == "polygon"
+        ]
+        self._update_batch_status()
+        self._display_image()
+
+    def _clear_selection(self) -> None:
+        """清除选择 - 同时清空单选和批量"""
+        # 清空批量选择
+        self.selected_polygon_indices.clear()
+        self.batch_preview_results.clear()
+        self.batch_analysis_results.clear()
+        self.excluded_indices.clear()
+
+        # 清空单选
+        self.selected_polygon_idx = -1
+        self.preview_polygons = []
+
+        self._update_batch_status()
+        self._display_image()
+        self.status_var.set("已清除所有选择")
+
+    def _update_batch_status(self) -> None:
+        """更新批量状态显示 - 区分单选和批量"""
+        batch_count = len(self.selected_polygon_indices)
+
+        if self.selected_polygon_idx != -1 and batch_count == 0:
+            # 单选模式
+            self.batch_status_var.set("单选模式")
+        elif batch_count == 0:
+            # 无选择
+            self.batch_status_var.set("未选择区块")
+        else:
+            # 批量模式
+            excluded_count = len(self.excluded_indices)
+            self.batch_status_var.set(
+                f"批量: {batch_count}个区块{f' (排除{excluded_count}个)' if excluded_count > 0 else ''}"
+            )
+
+    def _batch_analyze(self) -> None:
+        """批量分析 - 修正版"""
+        selected_count = len(self.selected_polygon_indices)
+
+        # 允许1个区块，用于快速应用统一参数
+        if selected_count == 0:
+            messagebox.showwarning("提示", "请至少选择1个区块")
+            return
+
+        if self.current_image is None or self.current_labels is None:
+            return
+
+        # 显示进度对话框
+        progress_window = tk.Toplevel(self.root)
+        progress_window.title("批量分析中...")
+        progress_window.geometry("400x150")
+        progress_window.transient(self.root)
+        progress_window.grab_set()
+
+        tk.Label(progress_window, text="正在处理...",
+                 font=("Arial", 12)).pack(pady=10)
+
+        progress_var = tk.DoubleVar()
+        progress_bar = ttk.Progressbar(progress_window, length=350,
+                                       variable=progress_var, maximum=100)
+        progress_bar.pack(pady=10)
+
+        status_label = tk.Label(progress_window, text="", font=("Arial", 9))
+        status_label.pack(pady=5)
+
+        # 准备数据
+        selected_polygons = [
+            self.current_labels["shapes"][i]
+            for i in self.selected_polygon_indices
+        ]
+
+        def analyze_thread():
+            try:
+                mode = self.batch_mode_var.get()
+
+                if mode == "vote" and selected_count >= 2:
+                    # === 智能投票模式：并行分析 + 投票 + 统一分割 ===
+                    status_label.config(text="并行智能分析中...")
+                    progress_var.set(20)
+
+                    # 1. 并行分析每个区块
+                    voted_params, analysis_results = self.batch_splitter.parallel_analyze(
+                        self.current_image,
+                        selected_polygons,
+                        contrast_factor=self.contrast_var.get(),
+                        min_blocks=self.min_block_count_var.get(),
+                        max_blocks=self.max_block_count_var.get(),
+                        sensitivity_h=self.sensitivity_h_var.get(),
+                        sensitivity_v=self.sensitivity_v_var.get(),
+                        border_margin=self.border_margin_var.get(),
+                        split_mode=self.split_settings.mode,
+                        enable_directional_enhancement=self.split_settings.enable_directional_enhancement,
+                        use_equal_spacing_prior=self.equal_spacing_prior_var.get(),
+                        force_invert=self.force_invert_var.get(),
+                        max_workers=self.max_workers_var.get()
+                    )
+
+                    self.batch_analysis_results = analysis_results
+
+                    # 2. 更新UI参数为投票结果
+                    self.rows_var.set(voted_params['rows'])
+                    self.cols_var.set(voted_params['cols'])
+
+                    status_label.config(text=f"投票完成: {voted_params['rows']}行×{voted_params['cols']}列")
+                    progress_var.set(60)
+
+                    # 3. 使用投票后的统一参数分割所有区块
+                    self.batch_preview_results = self.batch_splitter.batch_split_with_uniform_params(
+                        selected_polygons,
+                        rows=voted_params['rows'],
+                        cols=voted_params['cols'],
+                        gap=self.gap_percent_var.get() / 100.0,
+                        split_mode=self.split_settings.mode
+                    )
+
+                else:
+                    # === 统一参数模式：直接使用UI参数分割 ===
+                    if mode == "vote" and selected_count == 1:
+                        status_label.config(text="单个区块，使用当前参数...")
+                    else:
+                        status_label.config(text="使用统一参数分割...")
+
+                    progress_var.set(40)
+
+                    self.batch_analysis_results = []  # 无需分析结果
+
+                    # 直接用当前UI参数分割
+                    self.batch_preview_results = self.batch_splitter.batch_split_with_uniform_params(
+                        selected_polygons,
+                        rows=self.rows_var.get(),
+                        cols=self.cols_var.get(),
+                        gap=self.gap_percent_var.get() / 100.0,
+                        split_mode=self.split_settings.mode
+                    )
+
+                progress_var.set(100)
+                status_label.config(text="完成！")
+
+                # 关闭进度窗口
+                self.root.after(500, progress_window.destroy)
+
+                # 显示结果
+                self.root.after(600, self._show_batch_preview_dialog)
+
+            except Exception as e:
+                progress_window.destroy()
+                messagebox.showerror("错误", f"批量分析失败:\n{str(e)}")
+                import traceback
+                traceback.print_exc()
+
+        # 启动分析线程
+        import threading
+        threading.Thread(target=analyze_thread, daemon=True).start()
+
+    def _show_batch_preview_dialog(self) -> None:
+        """显示批量预览对话框 - 修正版"""
+        if not self.batch_preview_results:
+            return
+
+        # 创建预览窗口
+        preview_window = tk.Toplevel(self.root)
+        preview_window.title("批量分割预览")
+        preview_window.geometry("600x700")
+        preview_window.transient(self.root)
+
+        # 顶部信息
+        info_frame = tk.Frame(preview_window)
+        info_frame.pack(fill=tk.X, padx=10, pady=10)
+
+        mode = self.batch_mode_var.get()
+        selected_count = len(self.selected_polygon_indices)
+
+        if mode == "vote" and selected_count >= 2:
+            # 智能投票模式
+            vote_info = {}
+            if self.batch_analysis_results:
+                # 从第一个结果中提取投票信息（所有结果共享）
+                for result in self.batch_analysis_results:
+                    if result.get('success') and 'vote_info' in result:
+                        vote_info = result['vote_info']
+                        break
+
+            info_text = f"模式: 智能投票 (并行分析)\n"
+            info_text += f"投票结果: {self.rows_var.get()}行 × {self.cols_var.get()}列\n"
+
+            if vote_info:
+                rows_dist = vote_info.get('rows_distribution', {})
+                cols_dist = vote_info.get('cols_distribution', {})
+                info_text += f"行数分布: {rows_dist}\n"
+                info_text += f"列数分布: {cols_dist}"
+        else:
+            # 统一参数模式
+            info_text = f"模式: 统一参数\n"
+            info_text += f"参数: {self.rows_var.get()}行 × {self.cols_var.get()}列"
+
+        tk.Label(info_frame, text=info_text, font=("Arial", 10),
+                 justify=tk.LEFT).pack(anchor=tk.W)
+
+        # 区块列表
+        list_frame = tk.Frame(preview_window)
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+
+        tk.Label(list_frame, text="预览结果（取消勾选可排除）",
+                 font=("Arial", 10, "bold")).pack(anchor=tk.W)
+
+        # 创建滚动列表
+        canvas = tk.Canvas(list_frame)
+        scrollbar = tk.Scrollbar(list_frame, orient="vertical", command=canvas.yview)
+        scrollable_frame = tk.Frame(canvas)
+
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        # 添加区块项
+        check_vars = []
+        for i, (idx, result) in enumerate(zip(self.selected_polygon_indices, self.batch_preview_results)):
+            polygon = self.current_labels["shapes"][idx]
+
+            item_frame = tk.Frame(scrollable_frame, relief=tk.RAISED, borderwidth=1)
+            item_frame.pack(fill=tk.X, pady=2)
+
+            var = tk.BooleanVar(value=True)
+            check_vars.append((idx, var))
+
+            # 勾选框
+            check = tk.Checkbutton(item_frame, variable=var,
+                                   command=lambda v=var, ix=idx: self._toggle_exclude(ix, not v.get()))
+            check.pack(side=tk.LEFT, padx=5)
+
+            # 信息文本
+            info_text = f"区块 #{idx + 1}: {polygon.get('label', '未命名')}"
+            info_text += f" | 生成 {len(result)} 个子块"
+
+            # 如果有分析结果，显示置信度
+            if i < len(self.batch_analysis_results):
+                analysis = self.batch_analysis_results[i]
+                if analysis.get('success'):
+                    confidence = analysis.get('confidence', 0.0)
+                    rows = analysis.get('rows', 0)
+                    cols = analysis.get('cols', 0)
+                    info_text += f" | 推荐: {rows}×{cols} (置信度: {confidence:.1%})"
+
+            label = tk.Label(item_frame, text=info_text, anchor=tk.W)
+            label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # 底部按钮
+        button_frame = tk.Frame(preview_window)
+        button_frame.pack(fill=tk.X, padx=10, pady=10)
+
+        def apply_and_close():
+            self.excluded_indices = {idx for idx, var in check_vars if not var.get()}
+            preview_window.destroy()
+            self._apply_batch_split()
+
+        tk.Button(button_frame, text="✓ 确认应用", command=apply_and_close,
+                  font=("Arial", 11, "bold"), bg="#4CAF50", fg="white",
+                  width=15, height=2).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(button_frame, text="✗ 取消", command=preview_window.destroy,
+                  font=("Arial", 11), width=15, height=2).pack(side=tk.RIGHT, padx=5)
+
+        # 刷新画布显示
+        self._display_image()
+
+    def _toggle_exclude(self, index: int, exclude: bool) -> None:
+        """切换排除状态"""
+        if exclude:
+            self.excluded_indices.add(index)
+        else:
+            self.excluded_indices.discard(index)
+        self._update_batch_status()
+
+    def _apply_batch_split(self) -> None:
+        """应用批量分割"""
+        if not self.batch_preview_results:
+            self.status_var.set("没有批量预览结果可应用")
+            return
+
+        # 记录历史
+        self._push_history()
+
+        # 按索引倒序删除（避免索引变化）
+        sorted_indices = sorted(
+            [i for i in self.selected_polygon_indices if i not in self.excluded_indices],
+            reverse=True
+        )
+
+        # 收集所有新多边形
+        all_new_polygons = []
+        for i, idx in enumerate(self.selected_polygon_indices):
+            if idx not in self.excluded_indices:
+                result_idx = self.selected_polygon_indices.index(idx)
+                all_new_polygons.extend(self.batch_preview_results[result_idx])
+
+        # 删除旧多边形
+        for idx in sorted_indices:
+            self.current_labels["shapes"].pop(idx)
+
+        # 添加新多边形
+        self.current_labels["shapes"].extend(all_new_polygons)
+
+        # 保存
+        self._save_labels()
+
+        # 清理状态
+        applied_count = len(sorted_indices)
+        excluded_count = len(self.excluded_indices)
+        self._clear_selection()
+
+        self.status_var.set(
+            f"批量分割已应用: {applied_count}个区块{f' (排除{excluded_count}个)' if excluded_count > 0 else ''}"
+        )
+        self._display_image()
+
+    def _cancel_batch_operation(self) -> None:
+        """取消批量操作"""
+        if self.batch_preview_results or self.selected_polygon_indices:
+            self._clear_selection()
+            self.status_var.set("已取消批量操作")
+        else:
+            self.status_var.set("没有进行中的批量操作")
 
     def _show_enhancement_help(self) -> None:
         """显示方向增强帮助信息"""
