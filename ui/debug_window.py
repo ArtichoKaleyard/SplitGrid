@@ -64,27 +64,61 @@ class DebugWindow:
         # 限制点击范围在 0.001 ~ 0.999 之间即可
         real_threshold = max(0.001, min(0.999, clicked_threshold))
 
-        # 反向计算灵敏度：Sensitivity = 1.0 - Threshold
-        # 点击 Y=0.8 -> Threshold=0.8 -> Sensitivity=0.2
-        sensitivity = 1.0 - real_threshold
-
-        # 确保灵敏度在有效范围内
-        sensitivity = max(0.01, min(0.99, sensitivity))
-        # === 修改结束 ===
-
         # 判断点击的是哪个子图
         ax = event.inaxes
-        direction = None
-
-        # 根据子图标题或位置判断方向
         title = ax.get_title().lower()
+
+        direction = None
+        current_signal = None
+
         if '水平' in title or 'horizontal' in title.lower():
             direction = 'horizontal'
+            current_signal = self.current_data.get('h_proj')
         elif '垂直' in title or 'vertical' in title.lower():
             direction = 'vertical'
+            current_signal = self.current_data.get('v_proj')
 
-        if direction and self.threshold_click_callback:
-            print(f"调试交互: 点击Y={clicked_threshold:.3f} -> 实际阈值={real_threshold:.3f} -> 设置灵敏度={sensitivity:.2f}")
+        if direction and current_signal is not None and self.threshold_click_callback:
+            # === 反向计算灵敏度（与 wave_analyzer 的映射公式对应）===
+            # 正向公式: T = 0.98 - S * (0.98 - threshold_min)
+            # 反向求解: S = (0.98 - T) / (0.98 - threshold_min)
+
+            # 1. 估算底噪（与 analyzer 保持一致）
+            margin = max(5, int(len(current_signal) * 0.05))
+            valid_signal = current_signal[margin:-margin] if len(current_signal) > 2*margin else current_signal
+            if len(valid_signal) == 0:
+                valid_signal = current_signal
+
+            noise_floor = np.median(valid_signal)
+
+            # 2. 确定阈值范围
+            threshold_min = max(0.0, noise_floor - 0.1)
+            threshold_max = 0.98
+
+            # 3. 反向计算灵敏度
+            threshold_range = threshold_max - threshold_min
+            if threshold_range > 0.01:  # 避免除零
+                sensitivity = (threshold_max - clicked_threshold) / threshold_range
+            else:
+                # 退化情况：范围过小，使用简单映射
+                sensitivity = 1.0 - clicked_threshold
+
+            # 4. 约束到有效范围
+            sensitivity = max(0.0, min(1.0, sensitivity))
+
+            # 5. 边界情况提示
+            signal_max = np.max(valid_signal)
+            if clicked_threshold > signal_max:
+                print(f"⚠ 交互提示: 点击阈值({clicked_threshold:.3f}) > 信号最大值({signal_max:.3f})")
+                print(f"            结果可能不会检测到任何峰值")
+            elif clicked_threshold < threshold_min:
+                print(f"⚠ 交互提示: 点击阈值({clicked_threshold:.3f}) < 建议下限({threshold_min:.3f})")
+                print(f"            可能检测到大量噪声峰")
+
+            print(f"交互反算: 点击Y={clicked_threshold:.3f}")
+            print(f"         底噪={noise_floor:.3f}, 映射范围=[{threshold_min:.3f}, {threshold_max:.3f}]")
+            print(f"         -> 计算灵敏度={sensitivity:.3f}")
+
             self.threshold_click_callback(direction, sensitivity)
 
 
@@ -341,24 +375,90 @@ class DebugWindow:
                                          border_margin: int,
                                          sensitivity: float,
                                          title: str, color: str) -> None:
-        """绘制投影和prominence检测结果"""
+        """绘制投影和prominence检测结果（增强版：显示底噪参考线）"""
         x_range = np.arange(len(projection))
         ax.plot(x_range, projection, 'b-', alpha=0.7, linewidth=1, label='投影信号')
 
-        # 计算prominence阈值
-        prominence_threshold = self._calculate_prominence_threshold(sensitivity)
+        # === 1. 获取真实阈值 ===
+        actual_threshold = None
+        if self.current_data and self.current_data.get('wave_data'):
+            wd = self.current_data['wave_data']
+            if '水平' in title:
+                actual_threshold = wd.get('h_actual_threshold')
+            elif '垂直' in title:
+                actual_threshold = wd.get('v_actual_threshold')
 
-        # === 修改：绘制阈值线 ===
-        # 这条线直观展示了用户点击的位置，或者当前灵敏度对应的截止高度
-        ax.axhline(y=prominence_threshold, color='purple', linestyle='--', linewidth=2, alpha=0.8,
-                   label=f'过滤阈值: {prominence_threshold:.3f}')
+        if actual_threshold is None:
+            # 后备计算（应该不会执行到）
+            margin = max(5, int(len(projection) * 0.05))
+            valid_signal = projection[margin:-margin] if len(projection) > 2*margin else projection
+            noise_floor = np.median(valid_signal)
+            threshold_min = max(0.0, noise_floor - 0.1)
+            threshold_max = 0.98
+            actual_threshold = threshold_max - sensitivity * (threshold_max - threshold_min)
 
-        # 在线旁边标注
-        ax.text(len(projection) * 0.02, prominence_threshold + 0.02,
-                " ↑ 保留区域", color='purple', fontsize=8, fontweight='bold')
-        # =======================
+        # === 2. 计算底噪参考线 ===
+        margin = max(5, int(len(projection) * 0.05))
+        valid_signal = projection[margin:-margin] if len(projection) > 2*margin else projection
+        if len(valid_signal) == 0:
+            valid_signal = projection
 
-        # 标记边界区域
+        noise_floor = np.median(valid_signal)
+        signal_max = np.max(valid_signal)
+        signal_min = np.min(valid_signal)
+
+        # === 3. 自适应Y轴范围 ===
+        y_values = [actual_threshold, noise_floor, signal_min, signal_max]
+        y_values.extend(projection)
+
+        # 收集所有波峰高度
+        for peak in internal_peaks + boundary_peaks:
+            y_values.append(peak['height'])
+            if 'prominence' in peak:
+                y_values.append(peak['height'] - peak['prominence'])
+
+        # 计算合适的显示范围
+        y_min = max(0, min(y_values) - 0.08)
+        y_max = min(1.0, max(y_values) + 0.12)
+
+        # 确保至少有0.2的范围
+        if y_max - y_min < 0.2:
+            y_center = (y_max + y_min) / 2
+            y_min = max(0, y_center - 0.1)
+            y_max = min(1.0, y_center + 0.1)
+
+        ax.set_ylim(y_min, y_max)
+
+        num_ticks = 6
+        y_ticks = np.linspace(y_min, y_max, num_ticks)
+        ax.set_yticks(y_ticks)
+        ax.set_yticklabels([f'{y:.2f}' for y in y_ticks])
+
+        # === 4. 绘制参考线 ===
+        # 4.1 底噪参考线（虚线，仅作参考）
+        if y_min < noise_floor < y_max:
+            ax.axhline(y=noise_floor, color='gray', linestyle=':', linewidth=1.5, alpha=0.6,
+                       label=f'底噪参考: {noise_floor:.3f}')
+            ax.text(len(projection) * 0.98, noise_floor, ' 底噪',
+                    verticalalignment='center', horizontalalignment='right',
+                    color='gray', fontsize=7, bbox=dict(boxstyle='round,pad=0.2',
+                    facecolor='white', alpha=0.7))
+
+        # 4.2 实际截断阈值线（粗线，主要控制线）
+        ax.axhline(y=actual_threshold, color='purple', linestyle='--', linewidth=2.5, alpha=0.9,
+                   label=f'截断阈值: {actual_threshold:.3f}')
+
+        # 标注阈值含义
+        threshold_status = ""
+        if actual_threshold > signal_max:
+            threshold_status = " (过滤所有)"
+        elif actual_threshold < noise_floor:
+            threshold_status = " (可能含噪声)"
+
+        ax.text(len(projection) * 0.02, actual_threshold + 0.02,
+                f" ↑ 保留区域{threshold_status}", color='purple', fontsize=8, fontweight='bold')
+
+        # === 5. 标记边界区域 ===
         ax.axvspan(0, border_margin, color='red', alpha=0.2, label=f'禁止区域({border_margin}px)')
         ax.axvspan(len(projection) - border_margin, len(projection), color='red', alpha=0.2)
 
@@ -370,7 +470,7 @@ class DebugWindow:
         ax.axvline(x=border_margin, color='red', linestyle='--', alpha=0.8, linewidth=2)
         ax.axvline(x=len(projection) - border_margin, color='red', linestyle='--', alpha=0.8, linewidth=2)
 
-        # 标记内部网格线
+        # === 6. 绘制检测到的波峰 ===
         for i, peak in enumerate(internal_peaks):
             pos = peak['position']
             height = peak['height']
@@ -391,15 +491,18 @@ class DebugWindow:
             base_height = height - prominence
             ax.plot([pos, pos], [base_height, height], color=color, linewidth=3, alpha=0.5)
 
-            # 添加标签
-            label_text = f'内{i + 1}\nP:{prominence:.3f}'
+            label_text = f'内{i + 1}\nH:{height:.2f}\nP:{prominence:.3f}'
             if is_complete:
                 label_text += '\n(补全)'
-            ax.text(pos, height + max(projection) * 0.05, label_text,
-                    horizontalalignment='center', color='orange' if is_complete else color,
-                    fontsize=7, fontweight='bold')
 
-        # 标记边界线（被排除的波峰）
+            # 智能放置标签（避免超出Y轴范围）
+            label_y = min(height + 0.06, y_max - 0.03)
+            ax.text(pos, label_y, label_text,
+                    horizontalalignment='center', color='orange' if is_complete else color,
+                    fontsize=6, fontweight='bold',
+                    bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.7))
+
+        # === 7. 绘制被排除的边界峰 ===
         for i, peak in enumerate(boundary_peaks):
             pos = peak['position']
             height = peak['height']
@@ -409,24 +512,24 @@ class DebugWindow:
             ax.axvline(x=pos, color='red', linestyle=':', alpha=0.6, linewidth=1)
             ax.plot(pos, height, 'x', color='red', markersize=8, markeredgewidth=2)
 
-            # 添加标签
-            ax.text(pos, height + max(projection) * 0.15, f'排除{i + 1}\nP:{prominence:.3f}',
-                   horizontalalignment='center', color='red', fontsize=7, fontweight='bold')
+            label_y = min(height + 0.08, y_max - 0.03)
+            ax.text(pos, label_y, f'排除{i + 1}',
+                   horizontalalignment='center', color='red', fontsize=6, fontweight='bold')
 
+        # === 8. 标题和图例 ===
         total_internal = len(internal_peaks)
         total_boundary = len(boundary_peaks)
         complete_count = sum(1 for p in internal_peaks if p.get('is_complete', False))
-        rows_or_cols = total_internal + 1
 
         title_text = f"{title}\n"
-        title_text += f"灵敏度: {sensitivity:.2f} | 阈值: {prominence_threshold:.3f}\n"
+        title_text += f"灵敏度: {sensitivity:.2f} | 截断阈值: {actual_threshold:.3f} | 底噪: {noise_floor:.3f}\n"
         title_text += f"{total_internal}条内部线({complete_count}条补全), {total_boundary}条被排除\n"
-        title_text += "【点击图表设置阈值】"
+        title_text += "【点击图表任意高度设置阈值】"
 
         ax.set_title(title_text, fontsize=9)
         ax.set_xlabel('位置')
-        ax.set_ylabel('强度')
-        ax.legend(fontsize=7, loc='upper right')
+        ax.set_ylabel('强度 (归一化)')
+        ax.legend(fontsize=6, loc='upper right')
         ax.grid(True, alpha=0.3)
 
     def _plot_detailed_prominence_analysis(self, ax, projection: np.ndarray,
@@ -434,11 +537,38 @@ class DebugWindow:
                                            boundary_peaks: List[Dict],
                                            sensitivity: float,
                                            title: str, color: str) -> None:
-        """详细的prominence分析"""
+        """详细的prominence分析（修复版：自适应Y轴）"""
         x_range = np.arange(len(projection))
         ax.plot(x_range, projection, 'b-', alpha=0.7, linewidth=1, label='投影信号')
 
-        prominence_threshold = self._calculate_prominence_threshold(sensitivity)
+        # 获取真实阈值
+        actual_threshold = None
+        if self.current_data and self.current_data.get('wave_data'):
+            wd = self.current_data['wave_data']
+            if '水平' in title:
+                actual_threshold = wd.get('h_actual_threshold')
+            elif '垂直' in title:
+                actual_threshold = wd.get('v_actual_threshold')
+
+        if actual_threshold is None:
+            actual_threshold = max(0.005, 1.0 - sensitivity)
+
+        # 收集Y值范围
+        y_values = list(projection) + [actual_threshold]
+
+        all_peaks = internal_peaks + boundary_peaks
+        for peak in all_peaks:
+            y_values.extend([peak['height'], peak['height'] - peak.get('prominence', 0)])
+
+        # 计算Y轴范围
+        y_min = max(0, min(y_values) - 0.05)
+        y_max = min(1.0, max(y_values) + 0.1)
+        if y_max - y_min < 0.2:
+            y_center = (y_max + y_min) / 2
+            y_min = max(0, y_center - 0.1)
+            y_max = min(1.0, y_center + 0.1)
+
+        ax.set_ylim(y_min, y_max)
 
         # 绘制所有波峰的prominence
         all_peaks = internal_peaks + boundary_peaks
@@ -462,18 +592,21 @@ class DebugWindow:
             else:
                 ax.plot(pos, height, 'x', color='red', markersize=8, markeredgewidth=2)
 
-            # 添加prominence数值标注
-            ax.text(pos, (height + base) / 2, f'{prominence:.3f}',
+            # prominence标注（避免超出范围）
+            text_y = (height + base) / 2
+            text_y = max(y_min + 0.02, min(y_max - 0.02, text_y))
+            ax.text(pos, text_y, f'{prominence:.3f}',
                    rotation=90, verticalalignment='center',
                    color=line_color, fontsize=7, fontweight='bold',
                    bbox=dict(boxstyle='round,pad=0.2', facecolor='white', alpha=0.7))
 
         # 绘制prominence阈值参考线
         median_prom = np.median([p.get('prominence', 0) for p in all_peaks]) if all_peaks else 0
-        ax.axhline(y=median_prom, color='purple', linestyle='--', alpha=0.5,
-                  label=f'中位Prominence: {median_prom:.3f}')
+        if y_min < median_prom < y_max:
+            ax.axhline(y=median_prom, color='purple', linestyle='--', alpha=0.5,
+                      label=f'中位Prominence: {median_prom:.3f}')
 
-        ax.set_title(f"{title}\n阈值={prominence_threshold:.3f} (公式: (1-灵敏度)×0.5)\n【点击图表设置阈值】", fontsize=9)
+        ax.set_title(f"{title}\n实际阈值={actual_threshold:.3f}\n【点击图表设置阈值】", fontsize=9)
         ax.legend(fontsize=7)
         ax.grid(True, alpha=0.3)
 
@@ -481,11 +614,29 @@ class DebugWindow:
                                       internal_peaks: List[Dict],
                                       sensitivity: float,
                                       title: str, color: str) -> None:
-        """波形宽度分析"""
+        """波形宽度分析（修复版：自适应Y轴）"""
         x_range = np.arange(len(projection))
         ax.plot(x_range, projection, 'b-', alpha=0.5, linewidth=1, label='投影信号')
 
-        # 分析每个波峰的宽度
+        # 收集Y值
+        y_values = list(projection)
+        for peak in internal_peaks:
+            y_values.append(peak['height'])
+            y_values.append(peak.get('threshold', 0))
+
+        # 计算Y轴范围
+        if y_values:
+            y_min = max(0, min(y_values) - 0.05)
+            y_max = min(1.0, max(y_values) + 0.15)
+            if y_max - y_min < 0.2:
+                y_center = (y_max + y_min) / 2
+                y_min = max(0, y_center - 0.1)
+                y_max = min(1.0, y_center + 0.1)
+        else:
+            y_min, y_max = 0, 1
+
+        ax.set_ylim(y_min, y_max)
+
         width_info = []
         for i, peak in enumerate(internal_peaks):
             pos = peak['position']
@@ -507,13 +658,15 @@ class DebugWindow:
 
             # 标记宽度信息
             rel_threshold = peak.get('threshold', 0)
-            if width > 0:
+            if width > 0 and y_min < rel_threshold * 0.8 < y_max:
                 ax.annotate('', xy=(start, rel_threshold * 0.8), xytext=(end, rel_threshold * 0.8),
                            arrowprops=dict(arrowstyle='<->', color=peak_color, lw=2))
                 label = f'{width}px'
                 if is_complete:
                     label += '(补全)'
-                ax.text((start + end) / 2, rel_threshold * 0.7, label,
+
+                label_y = max(y_min + 0.02, min(y_max - 0.02, rel_threshold * 0.7))
+                ax.text((start + end) / 2, label_y, label,
                        horizontalalignment='center', color=peak_color, fontweight='bold', fontsize=8)
 
             width_info.append(f"峰{i + 1}: {width}px" + (" (补全)" if is_complete else ""))

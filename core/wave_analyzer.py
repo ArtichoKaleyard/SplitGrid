@@ -82,9 +82,9 @@ class WaveAnalyzer:
             h_proj_smooth = self.normalize_and_smooth_projection(h_proj)
             v_proj_smooth = self.normalize_and_smooth_projection(v_proj)
 
-            # 5. 波峰检测（改进版：使用prominence，行列独立的灵敏度）
-            h_peaks = self.detect_peaks_with_prominence(h_proj_smooth, sensitivity_h)
-            v_peaks = self.detect_peaks_with_prominence(v_proj_smooth, sensitivity_v)
+            # 5. 波峰检测（修改：接收返回的实际阈值）
+            h_peaks, h_thresh_val = self.detect_peaks_with_prominence(h_proj_smooth, sensitivity_h)
+            v_peaks, v_thresh_val = self.detect_peaks_with_prominence(v_proj_smooth, sensitivity_v)
 
             # 6. 后处理：基于等间距先验优化波峰（可选）
             if use_equal_spacing_prior:
@@ -112,6 +112,8 @@ class WaveAnalyzer:
                     'v_internal_peaks': v_internal_peaks,
                     'h_boundary_peaks': h_boundary_peaks,
                     'v_boundary_peaks': v_boundary_peaks,
+                    'h_actual_threshold': h_thresh_val,  # 新增：真实阈值
+                    'v_actual_threshold': v_thresh_val,  # 新增：真实阈值
                     'corrected_shape': corrected_img.shape,
                     'original_polygon': polygon_points.tolist(),
                     'perspective_matrix': perspective_matrix.tolist() if perspective_matrix is not None else None,
@@ -122,9 +124,13 @@ class WaveAnalyzer:
                 cols = len(v_internal_peaks) + 1
                 rows = max(min_blocks, min(max_blocks, rows))
                 cols = max(min_blocks, min(max_blocks, cols))
-                wave_data = None
+                # 即使非wave_based模式，也传递阈值供调试使用
+                wave_data = {
+                    'h_actual_threshold': h_thresh_val,
+                    'v_actual_threshold': v_thresh_val
+                }
 
-            # 9. 调试显示（修改：传递行列独立的灵敏度）
+            # 9. 调试显示（传递完整 wave_data）
             if self.debug_mode and self.debug_callback:
                 self.debug_callback(
                     h_proj_smooth, v_proj_smooth,
@@ -138,8 +144,8 @@ class WaveAnalyzer:
             invert_status = "翻转" if force_invert else "正常"
             print(f"波形分析结果 ({split_mode}模式, 方向增强: {enhancement_status}, 等间距先验: {prior_status}, 投影: {invert_status}):")
             print(f"  边界设置: {border_margin}像素边距")
-            print(f"  水平方向: {len(h_internal_peaks)}条内部网格线, {len(h_boundary_peaks)}条边界线 (灵敏度={sensitivity_h:.2f})")
-            print(f"  垂直方向: {len(v_internal_peaks)}条内部网格线, {len(v_boundary_peaks)}条边界线 (灵敏度={sensitivity_v:.2f})")
+            print(f"  水平方向: {len(h_internal_peaks)}条内部网格线, {len(h_boundary_peaks)}条边界线 (灵敏度={sensitivity_h:.2f}, 实际阈值={h_thresh_val:.3f})")
+            print(f"  垂直方向: {len(v_internal_peaks)}条内部网格线, {len(v_boundary_peaks)}条边界线 (灵敏度={sensitivity_v:.2f}, 实际阈值={v_thresh_val:.3f})")
             print(f"  推荐: {rows}行 x {cols}列")
 
             return rows, cols, wave_data
@@ -150,72 +156,100 @@ class WaveAnalyzer:
             traceback.print_exc()
             return min_blocks, min_blocks, None
 
-    def detect_peaks_with_prominence(self, signal: np.ndarray, sensitivity: float) -> List[Dict]:
+    def detect_peaks_with_prominence(self, signal: np.ndarray, sensitivity: float) -> Tuple[List[Dict], float]:
         """
-        改进版波峰检测：主要使用绝对高度(height)阈值，符合用户点击图表的直觉。
-        通过灵敏度(sensitivity)同时控制绝对高度和相对显著性。
+        重写版：灵敏度直接映射到阈值，底噪仅作参考
+
+        核心逻辑：
+        1. 灵敏度 S ∈ [0, 1] 线性映射到阈值 T ∈ [threshold_min, threshold_max]
+        2. T = threshold_max - S * (threshold_max - threshold_min)
+        3. 底噪仅用于确定 threshold_min 和可视化参考
         """
 
-        # =======================================================
-        # 1. 统一映射逻辑：将灵敏度转换为阈值
-        # =======================================================
-        # 灵敏度 1.0 (最敏感) -> 阈值 0.0 (保留所有)
-        # 灵敏度 0.0 (最迟钝) -> 阈值 1.0 (只保留最高)
-        # 这里的 threshold 直接对应图表上的 Y 轴高度
-        threshold_level = max(0.01, 1.0 - sensitivity)
+        # === 1. 估算底噪（仅作参考） ===
+        margin = max(5, int(len(signal) * 0.05))
+        valid_signal = signal[margin:-margin] if len(signal) > 2*margin else signal
+        if len(valid_signal) == 0:
+            valid_signal = signal
 
-        # =======================================================
-        # 2. 参数设定
-        # =======================================================
-        # [主要条件] 绝对高度阈值：直接使用计算出的 threshold_level
-        # 这确保了用户点击 Y=0.7 时，确实是切掉了 0.7 以下的线
-        min_height = threshold_level
+        noise_floor = np.median(valid_signal)
+        signal_max = np.max(valid_signal)
+        signal_min = np.min(valid_signal)
 
-        # [次要条件] 相对显著性(Prominence)：用于过滤噪点
-        # 我们不希望 prominence 成为主要瓶颈，所以给它一个较宽松的值。
-        # 比如：设置为固定小值 (0.05) 或者 随灵敏度微弱变化 (threshold_level * 0.1)
-        # 这里设置为 0.05，既能滤除微小毛刺，又不会误杀高基底的主波峰
-        min_prominence = 0.05
+        # === 2. 定义阈值映射范围 ===
+        # 下限：略低于底噪（允许挖掘被噪声淹没的峰）
+        threshold_min = max(0.0, noise_floor - 0.1)
 
-        # 动态计算最小距离（防止密集误检）
+        # 上限：接近但不等于1.0（避免浮点精度问题）
+        threshold_max = 0.98
+
+        # === 3. 灵敏度到阈值的线性映射 ===
+        # S=0 -> T=0.98 (最高阈值，最不敏感)
+        # S=1 -> T=threshold_min (最低阈值，最敏感)
+        min_height = threshold_max - sensitivity * (threshold_max - threshold_min)
+
+        # 记录映射信息（调试用）
+        print(f"\n=== 阈值映射 ===")
+        print(f"信号范围: [{signal_min:.3f}, {signal_max:.3f}]")
+        print(f"底噪估计: {noise_floor:.3f}")
+        print(f"阈值范围: [{threshold_min:.3f}, {threshold_max:.3f}]")
+        print(f"灵敏度: {sensitivity:.3f} -> 阈值: {min_height:.3f}")
+
+        # === 4. prominence 自适应设置 ===
+        # 作为噪声过滤器：要求峰值显著性至少为信号波动的5%
+        dynamic_range = signal_max - signal_min
+        if dynamic_range > 0.05:
+            # 相对模式：基于信号范围
+            min_prominence = dynamic_range * 0.05
+        else:
+            # 绝对模式：信号过于平坦，使用固定值
+            min_prominence = 0.01
+
+        print(f"Prominence阈值: {min_prominence:.3f} (噪声过滤)")
+
+        # === 5. 最小间距（防止密集误检） ===
         estimated_min_distance = max(3, len(signal) // 50)
 
-        # =======================================================
-        # 3. 执行检测
-        # =======================================================
-        # 关键修改：显式加入 height 参数
+        # === 6. 执行波峰检测 ===
         peaks, properties = find_peaks(
             signal,
-            height=min_height,          # <--- 灵敏度直接控制这里
-            prominence=min_prominence,  # <--- 仅作为噪声门限
+            height=min_height,              # 主要条件：绝对高度
+            prominence=min_prominence,      # 辅助条件：噪声过滤
             distance=estimated_min_distance,
             width=1
         )
 
+        # === 7. 边界情况处理 ===
         if len(peaks) == 0:
-            print(f"未检测到波峰 (Height阈值={min_height:.3f}, 灵敏度={sensitivity:.2f})")
-            return []
+            print(f"⚠ 未检测到波峰 (阈值={min_height:.3f})")
+            if min_height > signal_max:
+                print(f"  原因：阈值({min_height:.3f}) > 信号最大值({signal_max:.3f})")
+                print(f"  建议：提高灵敏度到至少 {1.0 - (signal_max - threshold_min) / (threshold_max - threshold_min):.2f}")
+            return [], min_height
 
-        # 4. 构建返回数据
+        if len(peaks) > 200:
+            print(f"⚠ 检测到过多波峰({len(peaks)}个)，可能包含大量噪声")
+            print(f"  建议：降低灵敏度或检查图像质量")
+
+        # === 8. 构建返回数据 ===
         peak_data = []
         prominences = properties['prominences']
-        peak_heights = properties['peak_heights'] # find_peaks 提供了准确高度
+        peak_heights = properties['peak_heights']
 
         for i, peak_pos in enumerate(peaks):
             h = float(peak_heights[i])
             p = float(prominences[i])
 
-            # 计算可视化用的相对阈值线
+            # 计算相对阈值线（prominence的一半处）
             rel_threshold = h - p / 2
 
+            # 寻找波峰宽度边界
             start_pos = peak_pos
             end_pos = peak_pos
 
-            # 寻找波峰宽度边界
             while start_pos > 0 and signal[start_pos] > rel_threshold:
                 start_pos -= 1
 
-            # 向右寻找边界
             while end_pos < len(signal) - 1 and signal[end_pos] > rel_threshold:
                 end_pos += 1
 
@@ -226,13 +260,19 @@ class WaveAnalyzer:
                 'start': int(start_pos),
                 'end': int(end_pos),
                 'width': int(end_pos - start_pos),
-                'threshold': float(rel_threshold)
+                'threshold': float(rel_threshold)  # 相对阈值（可视化用）
             })
 
-        # 调试日志
-        print(f"检测到 {len(peak_data)} 个波峰 (灵敏度={sensitivity:.2f} -> 高度阈值={min_height:.3f})")
+        # === 9. 统计信息 ===
+        heights = [p['height'] for p in peak_data]
+        prominences_list = [p['prominence'] for p in peak_data]
 
-        return peak_data
+        print(f"✓ 检测到 {len(peak_data)} 个波峰")
+        print(f"  高度范围: [{min(heights):.3f}, {max(heights):.3f}]")
+        print(f"  Prominence范围: [{min(prominences_list):.3f}, {max(prominences_list):.3f}]")
+        print(f"=================\n")
+
+        return peak_data, min_height
 
     def refine_peaks_by_grid_logic(self, peaks: List[Dict], signal: np.ndarray) -> List[Dict]:
         """
@@ -515,14 +555,20 @@ class WaveAnalyzer:
         # 高斯模糊去噪
         img = cv2.GaussianBlur(img, (3, 3), 0)
 
-        # 自适应直方图均衡化
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-        img = clahe.apply(img)
+        # # 自适应直方图均衡化
+        # clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        # img = clahe.apply(img)
 
         return img
 
     def normalize_and_smooth_projection(self, projection: np.ndarray) -> np.ndarray:
         """归一化和平滑投影数据"""
+        if len(projection) == 0:
+            return projection
+
+        # === 新增：强制转换为 float32，防止 OpenCV 崩溃 ===
+        projection = projection.astype(np.float32)
+
         # 归一化
         if np.max(projection) > 0:
             projection = projection / np.max(projection)
