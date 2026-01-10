@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image, ImageTk
 import cv2
 import json
+import copy  # 新增：用于深拷贝历史记录
 from typing import Optional, List, Dict, Any
 
 from config.settings import AppSettings, SplitSettings
@@ -51,6 +52,10 @@ class MainWindow:
         self.selected_polygon_idx: int = -1
         self.preview_polygons: List[Dict[str, Any]] = []
         self.original_config: Dict[str, Any] = {}
+
+        # === 改进4：新增历史记录栈 ===
+        self.history_stack: List[Dict[str, Any]] = []  # 存储 (labels, selected_idx)
+        self.redo_stack: List[Dict[str, Any]] = []
 
         # 显示相关
         self.tk_image: Optional[ImageTk.PhotoImage] = None
@@ -145,10 +150,13 @@ class MainWindow:
         file_menu.add_separator()
         file_menu.add_command(label="退出", command=self.root.quit, accelerator="Ctrl+Q")
 
-        # 编辑菜单
+        # 编辑菜单 - 修改菜单项
         edit_menu = tk.Menu(self.menubar, tearoff=0)
         self.menubar.add_cascade(label="编辑", menu=edit_menu)
-        edit_menu.add_command(label="还原配置", command=self._restore_config, accelerator="Ctrl+Z")
+        edit_menu.add_command(label="撤回", command=self._undo_action, accelerator="Ctrl+Z")
+        edit_menu.add_command(label="重做", command=self._redo_action, accelerator="Ctrl+Y")
+        edit_menu.add_separator()
+        edit_menu.add_command(label="还原初始状态", command=self._restore_config)
         edit_menu.add_command(label="应用分割", command=self._apply_split, accelerator="Enter")
 
         # 视图菜单
@@ -214,9 +222,9 @@ class MainWindow:
         # 使用滚动框架
         self._create_scrollable_parameter_panel()
 
+    # === 改进1：优化右侧参数面板滚动和控件 ===
     def _create_scrollable_parameter_panel(self) -> None:
-        """创建可滚动的参数面板"""
-        # 创建canvas和滚动条
+        """创建可滚动的参数面板 - 优化滚轮体验"""
         canvas = tk.Canvas(self.parameter_frame, bg="#f8f8f8", highlightthickness=0)
         scrollbar = tk.Scrollbar(self.parameter_frame, orient="vertical", command=canvas.yview)
         scrollable_frame = tk.Frame(canvas, bg="#f8f8f8")
@@ -226,7 +234,12 @@ class MainWindow:
             lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
         )
 
-        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        # 确保内容宽度跟随父容器
+        def _configure_canvas(event):
+            canvas.itemconfig(canvas_frame_id, width=event.width)
+
+        canvas.bind('<Configure>', _configure_canvas)
+        canvas_frame_id = canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
         canvas.configure(yscrollcommand=scrollbar.set)
 
         canvas.pack(side="left", fill="both", expand=True)
@@ -235,18 +248,16 @@ class MainWindow:
         # 在滚动框架中添加所有参数控件
         self._create_all_parameters(scrollable_frame)
 
-        # 绑定鼠标滚轮到canvas
+        # === 优化滚轮绑定：全局绑定防止焦点丢失导致无法滚动 ===
         def _on_mousewheel(event):
-            canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            # 只有当鼠标在参数面板区域内时才响应
+            x, y = self.root.winfo_pointerxy()
+            widget = self.root.winfo_containing(x, y)
+            if widget and str(widget).startswith(str(self.parameter_frame)):
+                canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
-        def _bind_to_mousewheel(event):
-            canvas.bind_all("<MouseWheel>", _on_mousewheel)
-
-        def _unbind_from_mousewheel(event):
-            canvas.unbind_all("<MouseWheel>")
-
-        canvas.bind('<Enter>', _bind_to_mousewheel)
-        canvas.bind('<Leave>', _unbind_from_mousewheel)
+        # 绑定到主窗口，但在回调中判断位置
+        self.root.bind_all("<MouseWheel>", _on_mousewheel)
 
     def _create_all_parameters(self, parent: tk.Widget) -> None:
         """在右侧面板创建所有参数设置"""
@@ -265,6 +276,59 @@ class MainWindow:
 
         # 主要操作按钮
         self._create_main_action_buttons(parent)
+
+    # === 改进1：自定义大按钮的数值调节器 ===
+    def _create_large_stepper(self, parent, variable, min_val, max_val, increment, is_float=False, command=None):
+        """创建带大按钮的数值调节器"""
+        frame = tk.Frame(parent, bg="#f8f8f8")
+        frame.pack(fill=tk.X, expand=True)
+
+        def decrease():
+            current = variable.get()
+            new_val = current - increment
+            if new_val >= min_val:
+                variable.set(round(new_val, 2) if is_float else int(new_val))
+                if command: command()
+
+        def increase():
+            current = variable.get()
+            new_val = current + increment
+            if new_val <= max_val:
+                variable.set(round(new_val, 2) if is_float else int(new_val))
+                if command: command()
+
+        # 减号大按钮
+        tk.Button(frame, text="-", font=("Arial", 12, "bold"), width=3, height=1,
+                  command=decrease, bg="#e0e0e0").pack(side=tk.LEFT)
+
+        # 输入框
+        entry = tk.Entry(frame, textvariable=variable, font=("Arial", 11), width=6, justify="center")
+        entry.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
+
+        # 绑定手动输入
+        entry.bind('<Return>', lambda e: command() if command else None)
+        entry.bind('<FocusOut>', lambda e: command() if command else None)
+
+        # 加号大按钮
+        tk.Button(frame, text="+", font=("Arial", 12, "bold"), width=3, height=1,
+                  command=increase, bg="#e0e0e0").pack(side=tk.LEFT)
+
+    def _create_param_row_right(self, parent: tk.Widget, label: str, variable: tk.Variable,
+                                min_val: float, max_val: float, increment: float, is_float: bool = False) -> None:
+        """重写参数行创建方法，使用大按钮调节器"""
+        row_frame = tk.Frame(parent, bg="#f8f8f8")
+        row_frame.pack(fill=tk.X, pady=6)  # 增加垂直间距
+
+        # 标签和数值显示
+        label_frame = tk.Frame(row_frame, bg="#f8f8f8")
+        label_frame.pack(fill=tk.X, pady=(0, 2))
+
+        tk.Label(label_frame, text=label, font=("Arial", 10), anchor=tk.W,
+                 bg="#f8f8f8").pack(side=tk.LEFT)
+
+        # 使用自定义的大按钮调节器
+        callback = self._on_row_col_change if variable in [self.rows_var, self.cols_var] else self._on_parameter_change
+        self._create_large_stepper(row_frame, variable, min_val, max_val, increment, is_float, callback)
 
     def _create_split_mode_section_right(self, parent: tk.Widget) -> None:
         """创建分割模式区域 (右侧)"""
@@ -343,8 +407,9 @@ class MainWindow:
         # 线条粗细
         self._create_param_row_right(params_frame, "线条粗细:", self.line_thickness_var, 1, 5, 1)
 
+    # === 改进2：优化"强制波形翻转"按钮 ===
     def _create_smart_analysis_params_section(self, parent: tk.Widget) -> None:
-        """创建智能分析参数区域"""
+        """创建智能分析参数区域 - 优化翻转按钮"""
         smart_frame = tk.LabelFrame(parent, text="智能分析参数", padx=8, pady=8,
                                     font=("Arial", 11, "bold"), bg="#f8f8f8")
         smart_frame.pack(fill=tk.X, pady=(0, 10))
@@ -352,21 +417,42 @@ class MainWindow:
         # 对比度
         self._create_param_row_right(smart_frame, "对比度:", self.contrast_var, 0.1, 3.0, 0.1, is_float=True)
 
-        # === 新增：强制波形翻转复选框 ===
-        invert_frame = tk.Frame(smart_frame, bg="#f8f8f8")
-        invert_frame.pack(fill=tk.X, pady=(5, 0))
+        # === 修改：将复选框改为醒目的切换按钮 ===
+        invert_frame = tk.Frame(smart_frame, bg="#f8f8f8", pady=5)
+        invert_frame.pack(fill=tk.X)
 
-        tk.Checkbutton(invert_frame, text="强制波形翻转 (当前区域有效)",
-                       variable=self.force_invert_var,
-                       font=("Arial", 10),
-                       command=self._on_force_invert_change,
-                       bg="#f8f8f8", activebackground="#f8f8f8").pack(side=tk.LEFT)
+        self.btn_invert = tk.Button(invert_frame, text="强制波形翻转: 关闭",
+                                   command=self._toggle_force_invert,
+                                   bg="#f0f0f0", height=2, width=20)
+        self.btn_invert.pack(fill=tk.X)
+        self._update_invert_button_style()  # 初始化样式
 
         # 灵敏度部分 - 修改：支持行列分别调整
         self._create_sensitivity_section(smart_frame)
 
         # 边界边距
         self._create_param_row_right(smart_frame, "边界边距:", self.border_margin_var, 0, 50, 1)
+
+    def _toggle_force_invert(self):
+        """切换波形翻转状态"""
+        new_state = not self.force_invert_var.get()
+        self.force_invert_var.set(new_state)
+        self._update_invert_button_style()
+        self._on_force_invert_change()
+
+    def _update_invert_button_style(self):
+        """更新翻转按钮样式"""
+        if self.force_invert_var.get():
+            self.btn_invert.config(text="强制波形翻转: 开启", bg="#ffcccb", relief=tk.SUNKEN)  # 浅红色背景提示开启
+        else:
+            self.btn_invert.config(text="强制波形翻转: 关闭", bg="#f0f0f0", relief=tk.RAISED)
+
+    def _on_force_invert_change(self) -> None:
+        """当强制翻转选项改变时"""
+        if self.selected_polygon_idx != -1:
+            self._recommend_params()
+        status = "启用" if self.force_invert_var.get() else "禁用"
+        self.status_var.set(f"波形翻转已{status} (当前区域有效)")
 
     def _create_sensitivity_section(self, parent: tk.Widget) -> None:
         """创建灵敏度调节部分（支持行列分别调整）"""
@@ -499,9 +585,9 @@ class MainWindow:
         self.sensitivity_h_value_label.config(text=f"{self.sensitivity_h_var.get():.2f}")
         self.sensitivity_v_value_label.config(text=f"{self.sensitivity_v_var.get():.2f}")
 
+    # === 改进3：调试窗口点击后自动获取焦点 ===
     def _on_threshold_click_from_debug(self, direction: str, sensitivity_value: float) -> None:
-        """从调试窗口接收阈值点击回调 - 修复版"""
-        # 现在接收的是计算好的灵敏度，不需要再做转换
+        """从调试窗口接收阈值点击回调"""
         sensitivity = round(sensitivity_value, 2)
 
         if direction == 'horizontal':
@@ -518,9 +604,11 @@ class MainWindow:
         # === 关键修复：立即触发参数更新和重绘 ===
         # 1. 强制重新执行参数推荐/波形分析
         self._recommend_params()
+        self._update_preview_immediate()
 
-        # 2. 如果没有启用自动推荐，至少要强制更新预览（但通常改灵敏度就是为了重新推荐行/列数）
-        self._update_preview()
+        # === 核心修改：强制主窗口获取焦点，这样用户可以直接按 Enter 应用 ===
+        self.root.focus_force()
+        self.status_var.set(f"已应用调试阈值 (Enter确认, Ctrl+Z撤回)")
 
 
     def _create_advanced_params_section(self, parent: tk.Widget) -> None:
@@ -561,75 +649,6 @@ class MainWindow:
 
         tk.Button(secondary_frame, text="重置缩放", command=self._reset_zoom,
                   font=("Arial", 10), width=14, height=1).pack(side=tk.RIGHT, padx=(4, 0))
-
-    def _create_param_row_right(self, parent: tk.Widget, label: str, variable: tk.Variable,
-                                min_val: float, max_val: float, increment: float, is_float: bool = False) -> None:
-        """创建参数行 (右侧面板版本，增大按钮尺寸)"""
-        row_frame = tk.Frame(parent, bg="#f8f8f8")
-        row_frame.pack(fill=tk.X, pady=5)
-
-        # 标签
-        label_frame = tk.Frame(row_frame, bg="#f8f8f8")
-        label_frame.pack(fill=tk.X)
-
-        tk.Label(label_frame, text=label, font=("Arial", 10), anchor=tk.W,
-                 bg="#f8f8f8").pack(side=tk.LEFT)
-
-        # 当前值显示
-        if is_float:
-            value_label = tk.Label(label_frame, text=f"{variable.get():.2f}",
-                                   font=("Arial", 10, "bold"), fg="#2196F3", bg="#f8f8f8")
-        else:
-            value_label = tk.Label(label_frame, text=f"{variable.get()}",
-                                   font=("Arial", 10, "bold"), fg="#2196F3", bg="#f8f8f8")
-        value_label.pack(side=tk.RIGHT)
-
-        # 控制框架
-        control_frame = tk.Frame(row_frame, bg="#f8f8f8")
-        control_frame.pack(fill=tk.X, pady=(5, 0))
-
-        # 滑动条
-        if is_float:
-            scale = tk.Scale(control_frame, from_=min_val, to=max_val, resolution=increment,
-                             orient=tk.HORIZONTAL, variable=variable, showvalue=0, length=200,
-                             bg="#f8f8f8", highlightthickness=0)
-        else:
-            scale = tk.Scale(control_frame, from_=int(min_val), to=int(max_val), resolution=1,
-                             orient=tk.HORIZONTAL, variable=variable, showvalue=0, length=200,
-                             bg="#f8f8f8", highlightthickness=0)
-
-        scale.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        # 输入框 - 修改：增大尺寸
-        if is_float:
-            spinbox = tk.Spinbox(control_frame, from_=min_val, to=max_val, increment=increment,
-                                 textvariable=variable, width=8, format="%.2f", font=("Arial", 10))
-        else:
-            spinbox = tk.Spinbox(control_frame, from_=int(min_val), to=int(max_val),
-                                 textvariable=variable, width=8, font=("Arial", 10))
-
-        spinbox.pack(side=tk.RIGHT, padx=(5, 0))
-
-        # 更新值显示的回调函数
-        def update_value_display(*args):
-            if is_float:
-                value_label.config(text=f"{variable.get():.2f}")
-            else:
-                value_label.config(text=f"{variable.get()}")
-            self._on_parameter_change()
-
-        # 绑定事件
-        scale.bind("<Motion>", lambda e: update_value_display())
-        scale.bind("<ButtonRelease-1>", lambda e: update_value_display())
-        spinbox.bind("<KeyRelease>", lambda e: update_value_display())
-        spinbox.bind("<FocusOut>", lambda e: update_value_display())
-
-        # 绑定行列数变化事件
-        if variable in [self.rows_var, self.cols_var]:
-            scale.bind("<Motion>", self._on_row_col_change)
-            scale.bind("<ButtonRelease-1>", self._on_row_col_change)
-            spinbox.bind("<KeyRelease>", self._on_row_col_change)
-            spinbox.bind("<FocusOut>", self._on_row_col_change)
 
     def _create_navigation_section(self) -> None:
         """创建导航区域"""
@@ -710,10 +729,117 @@ class MainWindow:
         self.root.bind("<Left>", lambda e: self._prev_image())
         self.root.bind("<Right>", lambda e: self._next_image())
         self.root.bind("<Return>", lambda e: self._apply_split())
-        self.root.bind("<Control-z>", lambda e: self._restore_config())
+
+        # === 改进4：修改撤回快捷键绑定 ===
+        self.root.bind("<Control-z>", lambda e: self._undo_action())
+        self.root.bind("<Control-y>", lambda e: self._redo_action())  # 增加重做
+
         self.root.bind("<r>", lambda e: self._reset_zoom())
         if self.debug_mode:
             self.root.bind("<d>", lambda e: self._toggle_debug_window())
+
+    # === 改进4：实现步骤级撤回/重做 ===
+
+    def _push_history(self):
+        """将当前状态压入历史栈"""
+        if not self.current_labels:
+            return
+
+        # 深拷贝当前状态
+        state = {
+            'labels': copy.deepcopy(self.current_labels),
+            'selected_idx': self.selected_polygon_idx
+        }
+
+        self.history_stack.append(state)
+        # 限制历史记录长度，比如50步
+        if len(self.history_stack) > 50:
+            self.history_stack.pop(0)
+
+        # 清空重做栈，因为产生了新分支
+        self.redo_stack.clear()
+
+    def _undo_action(self, event=None):
+        """撤回上一步操作"""
+        if not self.history_stack:
+            self.status_var.set("没有可撤回的操作")
+            return
+
+        # 保存当前状态到重做栈
+        current_state = {
+            'labels': copy.deepcopy(self.current_labels),
+            'selected_idx': self.selected_polygon_idx
+        }
+        self.redo_stack.append(current_state)
+
+        # 弹出上一步状态
+        prev_state = self.history_stack.pop()
+        self.current_labels = prev_state['labels']
+        self.selected_polygon_idx = prev_state['selected_idx']  # 恢复选区
+
+        # 刷新界面
+        self.preview_polygons = []  # 清空预览
+        self._display_image()
+        self._save_labels()  # 自动保存，防止文件不同步
+        self.status_var.set(f"已撤回 (剩余步数: {len(self.history_stack)})")
+
+    def _redo_action(self, event=None):
+        """重做操作"""
+        if not self.redo_stack:
+            self.status_var.set("没有可重做的操作")
+            return
+
+        # 保存当前状态到历史栈
+        current_state = {
+            'labels': copy.deepcopy(self.current_labels),
+            'selected_idx': self.selected_polygon_idx
+        }
+        self.history_stack.append(current_state)
+
+        # 弹出下一步状态
+        next_state = self.redo_stack.pop()
+        self.current_labels = next_state['labels']
+        self.selected_polygon_idx = next_state['selected_idx']
+
+        # 刷新界面
+        self.preview_polygons = []
+        self._display_image()
+        self._save_labels()
+        self.status_var.set("已重做")
+
+    def _apply_split(self) -> None:
+        """应用分割 - 增加历史记录"""
+        if not self.preview_polygons:
+            self.status_var.set("没有预览分割结果可应用")
+            return
+
+        if not self.current_labels:
+            self.status_var.set("没有标注数据可修改")
+            return
+
+        if self.selected_polygon_idx != -1:
+            # === 记录历史 ===
+            self._push_history()
+
+            # 移除原多边形
+            self.current_labels["shapes"].pop(self.selected_polygon_idx)
+
+            # 添加新多边形
+            for poly in self.preview_polygons:
+                self.current_labels["shapes"].append(poly)
+
+            # 保存
+            self._save_labels()
+
+            # 重置状态
+            self.selected_polygon_idx = -1
+            self.preview_polygons = []
+
+            # 刷新显示
+            self._display_image()
+            self.status_var.set("分割已应用 (Ctrl+Z 可撤回)")
+        else:
+            self.status_var.set("未选择区域，无法应用分割")
 
     # 更新状态栏信息的方法
     def _update_status_info(self) -> None:
@@ -782,13 +908,6 @@ class MainWindow:
             self._load_current_image()
             self._update_status_info()
 
-    def _on_force_invert_change(self) -> None:
-        """当强制翻转选项改变时"""
-        if self.selected_polygon_idx != -1:
-            self._recommend_params()
-        status = "启用" if self.force_invert_var.get() else "禁用"
-        self.status_var.set(f"波形翻转已{status} (当前区域有效)")
-
     def _load_current_image(self) -> None:
         """加载当前图像"""
         if not self.image_files:
@@ -809,6 +928,7 @@ class MainWindow:
 
             # === 新增：重置翻转状态 ===
             self.force_invert_var.set(False)
+            self._update_invert_button_style()
 
             self._reset_zoom()
 
@@ -828,6 +948,10 @@ class MainWindow:
 
         image_filename = self.image_files[self.current_image_idx]
         self.current_labels = self.file_manager.load_labels(image_filename)
+
+        # 切换图片时清空历史栈，避免跨图片撤回导致混乱
+        self.history_stack.clear()
+        self.redo_stack.clear()
 
         if self.current_labels:
             # 保存原始配置
@@ -1032,7 +1156,8 @@ class MainWindow:
 
         try:
             # 执行分割
-            wave_data = getattr(self, 'current_wave_data', None) if self.split_settings.mode == self.settings.SPLIT_MODE_WAVE_BASED else None
+            wave_data = getattr(self, 'current_wave_data',
+                                None) if self.split_settings.mode == self.settings.SPLIT_MODE_WAVE_BASED else None
 
             self.preview_polygons = self.polygon_splitter.split_polygon(
                 polygon, rows, cols, gap, self.split_settings.mode, wave_data)
@@ -1042,41 +1167,6 @@ class MainWindow:
 
         except Exception as e:
             print(f"立即更新预览错误: {str(e)}")
-
-    def _apply_split(self) -> None:
-        """应用分割"""
-        if not self.preview_polygons:
-            self.status_var.set("没有预览分割结果可应用")
-            return
-
-        if not self.current_labels:
-            self.status_var.set("没有标注数据可修改")
-            return
-
-        if self.selected_polygon_idx != -1:
-            # 备份当前状态
-            if not self.original_config:
-                self.original_config = json.loads(json.dumps(self.current_labels))
-
-            # 移除原多边形
-            self.current_labels["shapes"].pop(self.selected_polygon_idx)
-
-            # 添加新多边形
-            for poly in self.preview_polygons:
-                self.current_labels["shapes"].append(poly)
-
-            # 保存
-            self._save_labels()
-
-            # 重置状态
-            self.selected_polygon_idx = -1
-            self.preview_polygons = []
-
-            # 刷新显示
-            self._display_image()
-            self.status_var.set("分割已应用并保存")
-        else:
-            self.status_var.set("未选择区域，无法应用分割")
 
     def _save_labels(self) -> None:
         """保存标注"""
@@ -1120,7 +1210,8 @@ class MainWindow:
                 h_boundary_peaks, v_boundary_peaks, corrected_img, h_enhanced, v_enhanced,
                 wave_data, border_margin, sensitivity_h, sensitivity_v)
 
-    # 图像显示相关方法
+        # 图像显示相关方法
+
     def _display_image(self) -> None:
         """显示图像和网格"""
         if self.current_image is None:
@@ -1252,6 +1343,7 @@ class MainWindow:
 
                         # === 新增：切换区域时自动重置翻转状态 ===
                         self.force_invert_var.set(False)
+                        self._update_invert_button_style()
                         self.status_var.set(f"已选择区域: {shape['label']} (翻转已重置)")
 
                         # 如果启用了自动推荐，更新参数
@@ -1269,7 +1361,8 @@ class MainWindow:
             self.status_var.set("未选择任何区域")
             self._display_image()
 
-    # 鼠标交互事件
+        # 鼠标交互事件
+
     def _on_mouse_wheel(self, event: tk.Event) -> None:
         """鼠标滚轮事件"""
         # 确定缩放方向
@@ -1346,92 +1439,93 @@ class MainWindow:
         """显示方向增强帮助信息"""
         help_text = """方向增强功能说明：
 
-启用时：
-• 使用定向形态学操作增强水平和垂直线条
-• 可能提高线条检测的准确性
-• 但在某些图像上可能产生过度增强
+        启用时：
+        • 使用定向形态学操作增强水平和垂直线条
+        • 可能提高线条检测的准确性
+        • 但在某些图像上可能产生过度增强
 
-禁用时：
-• 使用基础的边缘检测
-• 处理速度更快
-• 对复杂纹理图像可能效果更好
+        禁用时：
+        • 使用基础的边缘检测
+        • 处理速度更快
+        • 对复杂纹理图像可能效果更好
 
-建议：
-• 对于清晰的网格图像，可以尝试启用
-• 对于复杂背景的图像，建议禁用
-• 可以切换对比效果后选择最佳设置
-"""
+        建议：
+        • 对于清晰的网格图像，可以尝试启用
+        • 对于复杂背景的图像，建议禁用
+        • 可以切换对比效果后选择最佳设置
+        """
         messagebox.showinfo("方向增强功能说明", help_text)
 
     def _show_spacing_help(self) -> None:
         """显示等间距先验帮助信息"""
         help_text = """等间距先验功能说明：
 
-启用时：
-• 自动合并距离过近的波峰（去除毛刺）
-• 基于中位数间距剔除异常波峰
-• 可能补全明显缺失的网格线
-• 适用于标准的等间距电池板阵列
+        启用时：
+        • 自动合并距离过近的波峰（去除毛刺）
+        • 基于中位数间距剔除异常波峰
+        • 可能补全明显缺失的网格线
+        • 适用于标准的等间距电池板阵列
 
-禁用时：
-• 保留所有检测到的波峰
-• 适用于非等距或特殊布局的阵列
-• 避免对不规则网格的错误优化
+        禁用时：
+        • 保留所有检测到的波峰
+        • 适用于非等距或特殊布局的阵列
+        • 避免对不规则网格的错误优化
 
-建议：
-• 对于标准太阳能板（等间距），建议启用
-• 对于特殊布局或间距不均的阵列，建议禁用
-• 如果自动优化效果不佳，可关闭后手动调整
-"""
+        建议：
+        • 对于标准太阳能板（等间距），建议启用
+        • 对于特殊布局或间距不均的阵列，建议禁用
+        • 如果自动优化效果不佳，可关闭后手动调整
+        """
         messagebox.showinfo("等间距先验功能说明", help_text)
 
     def _show_shortcuts_help(self) -> None:
         """显示快捷键帮助"""
         help_text = """
-快捷键说明：
+        快捷键说明：
 
-文件操作：
-Ctrl+O    - 选择图像目录
-Ctrl+S    - 保存标注
-Ctrl+Q    - 退出程序
+        文件操作：
+        Ctrl+O    - 选择图像目录
+        Ctrl+S    - 保存标注
+        Ctrl+Q    - 退出程序
 
-图像导航：
-←/→      - 上一张/下一张图像
-R         - 重置缩放
+        图像导航：
+        ←/→      - 上一张/下一张图像
+        R         - 重置缩放
 
-编辑操作：
-Enter     - 应用分割
-Ctrl+Z    - 还原配置
+        编辑操作：
+        Enter     - 应用分割
+        Ctrl+Z    - 撤回
+        Ctrl+Y    - 重做
 
-鼠标操作：
-左键      - 选择区域
-滚轮      - 缩放图像
-右键拖拽  - 平移图像
-"""
+        鼠标操作：
+        左键      - 选择区域
+        滚轮      - 缩放图像
+        右键拖拽  - 平移图像
+        """
         messagebox.showinfo("快捷键帮助", help_text)
 
     def _show_about(self) -> None:
         """显示关于信息"""
         about_text = """
-阵列分割标注工具
+        阵列分割标注工具
 
-版本: 2.2
-功能: 智能分割太阳能电池板阵列标注
+        版本: 2.2
+        功能: 智能分割太阳能电池板阵列标注
 
-主要特性：
-• 均匀分割和智能波峰分割
-• 自动参数推荐（基于prominence）
-• 等间距先验优化（可选）
-• 行列独立灵敏度调节
-• 调试窗口交互式阈值设置
-• 实时预览
-• 批量处理
-• 调试模式支持
+        主要特性：
+        • 均匀分割和智能波峰分割
+        • 自动参数推荐（基于prominence）
+        • 等间距先验优化（可选）
+        • 行列独立灵敏度调节
+        • 调试窗口交互式阈值设置
+        • 实时预览
+        • 批量处理
+        • 调试模式支持
+        • 步骤级撤回/重做
 
-开发团队版权所有
-"""
+        开发团队版权所有
+        """
         messagebox.showinfo("关于", about_text)
-
 
     def _auto_show_debug_window(self) -> None:
         """自动显示调试窗口（仅在debug模式下调用）"""
