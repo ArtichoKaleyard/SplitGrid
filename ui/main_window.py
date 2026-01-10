@@ -1106,6 +1106,13 @@ class MainWindow:
 
     def _recommend_params(self) -> None:
         """推荐参数（修改：增加强制刷新逻辑）"""
+        # === 新增：双重保险，每次单选分析时强制确保调试模式已连接 ===
+        if self.debug_window:
+            # 只有当调试窗口可见时才启用，避免无谓的性能消耗
+            is_debugging = self.debug_window.is_visible
+            self.wave_analyzer.set_debug_mode(is_debugging, self._debug_callback if is_debugging else None)
+        # =======================================================
+
         if self.selected_polygon_idx == -1 or self.current_image is None:
             self.status_var.set("请先选择一个区域")
             return
@@ -1292,15 +1299,73 @@ class MainWindow:
             status = "已显示" if self.debug_window.is_visible else "已隐藏"
             self.status_var.set(f"调试窗口{status}")
 
-    def _debug_callback(self, h_proj, v_proj, h_internal_peaks, v_internal_peaks,
-                        h_boundary_peaks, v_boundary_peaks, corrected_img, h_enhanced, v_enhanced,
-                        wave_data, border_margin, sensitivity_h, sensitivity_v):
-        """调试回调函数（修改：接收行列独立的灵敏度）"""
-        if self.debug_window and self.debug_window.is_visible:
-            self.debug_window.display_wave_analysis(
-                h_proj, v_proj, h_internal_peaks, v_internal_peaks,
-                h_boundary_peaks, v_boundary_peaks, corrected_img, h_enhanced, v_enhanced,
-                wave_data, border_margin, sensitivity_h, sensitivity_v)
+    def _debug_callback(self, *args, **kwargs):
+        """
+        调试回调函数 - 增强兼容性版
+        自动适配不同版本的 WaveAnalyzer 和 DebugWindow 接口
+        """
+        if not (self.debug_window and self.debug_window.is_visible):
+            return
+
+        try:
+            # 1. 解析参数：支持位置参数和关键字参数
+            # 标准参数列表 (对应 WaveAnalyzer 最新版)
+            params = [
+                'h_proj', 'v_proj', 'h_internal_peaks', 'v_internal_peaks',
+                'h_boundary_peaks', 'v_boundary_peaks', 'corrected_img',
+                'h_enhanced', 'v_enhanced', 'wave_data', 'border_margin',
+                'sensitivity_h', 'sensitivity_v'
+            ]
+
+            data = {}
+
+            # 处理位置参数
+            if args:
+                for i, value in enumerate(args):
+                    if i < len(params):
+                        data[params[i]] = value
+
+            # 处理关键字参数 (覆盖位置参数)
+            data.update(kwargs)
+
+            # 2. 确保必要的参数存在 (兼容旧版本缺少 sensitivity_v 的情况)
+            if 'sensitivity_h' not in data:
+                data['sensitivity_h'] = self.sensitivity_h_var.get()
+
+            if 'sensitivity_v' not in data:
+                # 如果回调没传垂直灵敏度，尝试用水平灵敏度代替，或者从变量获取
+                data['sensitivity_v'] = self.sensitivity_v_var.get()
+
+            # 3. 尝试调用 DebugWindow (处理 DebugWindow 接口版本不一致的情况)
+            try:
+                # 尝试 A: 调用最新版接口 (带 sensitivity_v)
+                self.debug_window.display_wave_analysis(
+                    data.get('h_proj'), data.get('v_proj'),
+                    data.get('h_internal_peaks'), data.get('v_internal_peaks'),
+                    data.get('h_boundary_peaks'), data.get('v_boundary_peaks'),
+                    data.get('corrected_img'),
+                    data.get('h_enhanced'), data.get('v_enhanced'),
+                    data.get('wave_data'),
+                    data.get('border_margin'),
+                    data.get('sensitivity_h'),
+                    data.get('sensitivity_v')
+                )
+            except TypeError:
+                # 尝试 B: 回退到旧版接口 (不带 sensitivity_v)
+                self.debug_window.display_wave_analysis(
+                    data.get('h_proj'), data.get('v_proj'),
+                    data.get('h_internal_peaks'), data.get('v_internal_peaks'),
+                    data.get('h_boundary_peaks'), data.get('v_boundary_peaks'),
+                    data.get('corrected_img'),
+                    data.get('h_enhanced'), data.get('v_enhanced'),
+                    data.get('wave_data'),
+                    data.get('border_margin'),
+                    data.get('sensitivity_h')
+                )
+
+        except Exception as e:
+            print(f"调试窗口更新失败: {str(e)}")
+            # 防止调试错误影响主流程，不做弹窗打扰
 
         # 图像显示相关方法
 
@@ -1719,6 +1784,10 @@ class MainWindow:
         if self.current_image is None or self.current_labels is None:
             return
 
+        # === 关键点1：批量开始前，暂时关闭调试回调，防止线程冲突炸毁 UI ===
+        if self.debug_window:
+            self.wave_analyzer.set_debug_mode(False, None)
+
         # 显示进度对话框
         progress_window = tk.Toplevel(self.root)
         progress_window.title("批量分析中...")
@@ -1812,6 +1881,10 @@ class MainWindow:
 
                 # 关闭进度窗口
                 self.root.after(500, progress_window.destroy)
+
+                # === 关键点2：批量结束后，恢复调试回调 ===
+                if self.debug_window:
+                    self.wave_analyzer.set_debug_mode(True, self._debug_callback)
 
                 # 显示结果
                 self.root.after(600, self._show_batch_preview_dialog)
