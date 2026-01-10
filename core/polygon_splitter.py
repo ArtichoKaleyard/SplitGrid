@@ -1,4 +1,5 @@
 # core/polygon_splitter.py
+"""多边形分割器 - 处理透视变换和波峰位置"""
 import cv2
 import numpy as np
 from typing import List, Dict, Any, Optional, Tuple

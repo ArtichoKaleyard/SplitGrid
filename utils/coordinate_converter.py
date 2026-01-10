@@ -1,6 +1,6 @@
 # utils/coordinate_converter.py
-import numpy as np
-from typing import Tuple, List
+"""坐标转换工具类，用于在图像坐标和画布坐标之间进行转换"""
+from utils.imports import np, Tuple, List
 
 
 class CoordinateConverter:

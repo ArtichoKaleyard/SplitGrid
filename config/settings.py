@@ -1,5 +1,6 @@
 # config/settings.py
-from typing import Dict, Any, Union
+"""应用程序和分割相关设置模块"""
+from typing import Dict, Any
 
 
 class AppSettings:

@@ -4,6 +4,7 @@ from matplotlib import font_manager
 import platform
 import os
 
+
 def configure_matplotlib_fonts():
     """配置matplotlib支持中文显示"""
     # 检测操作系统类型并设置合适的中文字体

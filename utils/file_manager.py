@@ -1,4 +1,6 @@
 # utils/file_manager.py
+"""文件管理器模块，用于处理数据集和标注文件的加载与保存"""
+
 import os
 import json
 import shutil

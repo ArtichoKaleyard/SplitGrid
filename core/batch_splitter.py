@@ -1,4 +1,8 @@
 # core/batch_splitter.py
+"""
+# batch_splitter.py
+批量分割管理器 - 支持并行分析和投票
+"""
 import numpy as np
 import cv2
 from typing import List, Dict, Any, Optional, Tuple

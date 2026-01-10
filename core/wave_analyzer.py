@@ -1,4 +1,5 @@
 # core/wave_analyzer.py
+"""波形分析器 - 支持行列方向独立的灵敏度调节"""
 import cv2
 import numpy as np
 from typing import List, Tuple, Optional, Dict, Any
