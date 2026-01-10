@@ -9,7 +9,7 @@ from typing import List, Dict, Optional
 
 
 class CanvasView(QGraphicsView):
-    """画布视图 - 使用 QGraphicsView 实现高性能绘制"""
+    """画布视图 - 支持高级框选交互 (反转/剔除/强制添加)"""
 
     polygon_clicked = pyqtSignal(int)
     batch_selection_changed = pyqtSignal(list)
@@ -23,6 +23,7 @@ class CanvasView(QGraphicsView):
 
         # 配置
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # 默认设置为拖拽模式
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
 
@@ -40,9 +41,9 @@ class CanvasView(QGraphicsView):
         self.preview_items: List[QGraphicsPolygonItem] = []
 
         # 交互状态
-        self.is_shift_pressed = False
         self.selection_rect_item: Optional[QGraphicsPolygonItem] = None
         self.selection_start: Optional[QPointF] = None
+        self.selection_mode: str = 'none'  # 'invert', 'subtract', 'add'
 
     def set_image(self, image: np.ndarray):
         """设置图像"""
@@ -111,7 +112,7 @@ class CanvasView(QGraphicsView):
             points = shape["points"]
             polygon = QPolygonF([QPointF(p[0], p[1]) for p in points])
 
-            # 确定颜色
+            # 颜色逻辑
             if i == self.selected_polygon_idx:
                 color = QColor(0, 255, 0)  # 绿色：单选
             elif i in self.selected_polygon_indices:
@@ -122,6 +123,12 @@ class CanvasView(QGraphicsView):
             pen = QPen(color, 2)
             item = self.scene.addPolygon(polygon, pen)
             item.setData(0, i)  # 存储索引
+
+            # 增加一点透明填充，方便看清选中状态
+            if color == QColor(0, 255, 0):
+                brush_color = QColor(0, 255, 0, 50)
+                item.setBrush(QBrush(brush_color))
+
             self.polygon_items.append(item)
 
     def _redraw_previews(self):
@@ -136,21 +143,16 @@ class CanvasView(QGraphicsView):
             for poly in self.preview_polygons:
                 points = poly["points"]
                 polygon = QPolygonF([QPointF(p[0], p[1]) for p in points])
+                pen = QPen(QColor(255, 165, 0), 2)
+                self.preview_items.append(self.scene.addPolygon(polygon, pen))
 
-                pen = QPen(QColor(255, 165, 0), 2)  # 橙色
-                item = self.scene.addPolygon(polygon, pen)
-                self.preview_items.append(item)
-
-        # 批量预览（紫色）
         if self.batch_preview_results:
             for result in self.batch_preview_results:
                 for poly in result:
                     points = poly["points"]
                     polygon = QPolygonF([QPointF(p[0], p[1]) for p in points])
-
-                    pen = QPen(QColor(156, 39, 176), 2)  # 紫色
-                    item = self.scene.addPolygon(polygon, pen)
-                    self.preview_items.append(item)
+                    pen = QPen(QColor(156, 39, 176), 2)
+                    self.preview_items.append(self.scene.addPolygon(polygon, pen))
 
     def wheelEvent(self, event):
         """鼠标滚轮缩放"""
@@ -160,39 +162,132 @@ class CanvasView(QGraphicsView):
         else:
             self.scale(1 / factor, 1 / factor)
 
+    # ==================== 核心交互修改 ====================
+
+    def _update_drag_mode_state(self, modifiers):
+        """根据按键状态决定是否允许画布拖拽"""
+        is_ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+        is_shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+
+        # 如果按下了 Shift 或 Ctrl，进入操作模式，禁用画布拖拽
+        if is_ctrl or is_shift:
+            if self.dragMode() != QGraphicsView.DragMode.NoDrag:
+                self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        else:
+            # 没有任何修饰键，恢复画布拖拽
+            if self.dragMode() != QGraphicsView.DragMode.ScrollHandDrag:
+                self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+
+    def keyPressEvent(self, event):
+        """按键按下：临时禁用画布拖拽"""
+        if event.key() in (Qt.Key.Key_Shift, Qt.Key.Key_Control):
+            self._update_drag_mode_state(event.modifiers() | {
+                Qt.Key.Key_Shift: Qt.KeyboardModifier.ShiftModifier,
+                Qt.Key.Key_Control: Qt.KeyboardModifier.ControlModifier
+            }.get(event.key(), Qt.KeyboardModifier.NoModifier))
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        """按键松开：恢复画布拖拽"""
+        if event.key() in (Qt.Key.Key_Shift, Qt.Key.Key_Control):
+            # 获取实时修饰键状态（去掉刚刚释放的键）
+            self._update_drag_mode_state(event.modifiers())
+
+            # 异常处理：如果在框选过程中松开按键，强制结束框选并清理
+            if self.selection_start:
+                self._finish_selection(event.pos())
+
+        super().keyReleaseEvent(event)
+
     def mousePressEvent(self, event):
-        """鼠标按下"""
-        if event.button() == Qt.MouseButton.LeftButton:
-            # 转换到场景坐标
-            scene_pos = self.mapToScene(event.pos())
+        """鼠标按下（开始框选或单击选择）"""
+        modifiers = event.modifiers()
+        is_ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+        is_shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        is_left_btn = event.button() == Qt.MouseButton.LeftButton
+        is_right_btn = event.button() == Qt.MouseButton.RightButton
 
-            # 检查点击的项
-            item = self.scene.itemAt(scene_pos, self.transform())
+        # 获取点击位置的项
+        scene_pos = self.mapToScene(event.pos())
+        item = self.scene.itemAt(scene_pos, self.transform())
 
-            if item and item in self.polygon_items:
-                idx = item.data(0)
+        # =========================================================
+        # 优先级 1: 如果点击的是多边形，优先处理点击交互 (点选/反选)
+        # =========================================================
+        if is_left_btn and item and item in self.polygon_items:
+            idx = item.data(0)
 
-                if self.is_shift_pressed:
-                    # 批量选择模式
-                    if idx in self.selected_polygon_indices:
-                        self.selected_polygon_indices.remove(idx)
-                    else:
-                        self.selected_polygon_indices.append(idx)
-
+            # 1. Ctrl + Shift + Click = 强制添加
+            if is_ctrl and is_shift:
+                if idx not in self.selected_polygon_indices:
+                    self.selected_polygon_indices.append(idx)
                     self.batch_selection_changed.emit(self.selected_polygon_indices)
+                    self._redraw_polygons()
+
+            # 2. Shift + Click = 反转 (Toggle) - 最常用的批量操作
+            elif is_shift:
+                if idx in self.selected_polygon_indices:
+                    self.selected_polygon_indices.remove(idx)
                 else:
-                    # 单选模式
-                    self.polygon_clicked.emit(idx)
+                    self.selected_polygon_indices.append(idx)
+                self.batch_selection_changed.emit(self.selected_polygon_indices)
+                self._redraw_polygons()
+
+            # 3. Ctrl + Click = 剔除 (Subtract)
+            elif is_ctrl:
+                if idx in self.selected_polygon_indices:
+                    self.selected_polygon_indices.remove(idx)
+                    self.batch_selection_changed.emit(self.selected_polygon_indices)
+                    self._redraw_polygons()
+
+            # 4. 普通点击 = 单选
             else:
-                # 点击空白处
-                if self.is_shift_pressed:
-                    # 开始框选
-                    self.selection_start = scene_pos
-                else:
-                    # 清除选择
-                    self.selected_polygon_idx = -1
-                    self.selected_polygon_indices.clear()
-                    self.polygon_clicked.emit(-1)
+                self.polygon_clicked.emit(idx)
+
+            # 既然处理了点击对象，就不要继续处理框选了
+            return
+
+        # =========================================================
+        # 优先级 2: 点击了空白处，判定是否开始框选
+        # =========================================================
+        start_selection = False
+
+        # 1. Ctrl + Shift + 左键 = 强制添加 (Add)
+        if is_ctrl and is_shift and is_left_btn:
+            self.selection_mode = 'add'
+            start_selection = True
+
+        # 2. Ctrl + 左键 = 剔除 (Subtract)
+        elif is_ctrl and not is_shift and is_left_btn:
+            self.selection_mode = 'subtract'
+            start_selection = True
+
+        # 3. Shift + 右键 = 剔除 (Subtract) - 辅助操作
+        elif is_shift and is_right_btn:
+            self.selection_mode = 'subtract'
+            start_selection = True
+
+        # 4. Shift + 左键 = 反转 (Invert/Toggle)
+        elif is_shift and not is_ctrl and is_left_btn:
+            self.selection_mode = 'invert'
+            start_selection = True
+
+        if start_selection:
+            self.selection_start = self.mapToScene(event.pos())
+            # 阻止事件冒泡，避免触发右键菜单或底层拖拽
+            event.accept()
+            return
+
+        # =========================================================
+        # 优先级 3: 普通点击空白处 -> 清除选择
+        # =========================================================
+        if is_left_btn and not self.selection_start:
+            # 点击空白处清除选择
+            if self.selected_polygon_idx != -1 or self.selected_polygon_indices:
+                self.selected_polygon_idx = -1
+                self.selected_polygon_indices.clear()
+                self.polygon_clicked.emit(-1)
+                self._redraw_polygons()
 
         super().mousePressEvent(event)
 
@@ -201,50 +296,76 @@ class CanvasView(QGraphicsView):
         if self.selection_start:
             scene_pos = self.mapToScene(event.pos())
 
-            # 绘制选择框
+            # 清除旧框
             if self.selection_rect_item:
                 self.scene.removeItem(self.selection_rect_item)
 
             rect = QRectF(self.selection_start, scene_pos).normalized()
-            pen = QPen(QColor(255, 255, 0), 2, Qt.PenStyle.DashLine)
+
+            # 根据模式设置选框样式
+            # 剔除模式使用红色虚线，其他使用黄色虚线
+            if self.selection_mode == 'subtract':
+                pen = QPen(QColor(255, 50, 50), 2, Qt.PenStyle.DashLine) # 红
+            else:
+                pen = QPen(QColor(255, 255, 0), 2, Qt.PenStyle.DashLine) # 黄
+
             self.selection_rect_item = self.scene.addRect(rect, pen)
 
-        super().mouseMoveEvent(event)
+            # 框选时不调用 super，避免触发场景移动
+        else:
+            super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
         """鼠标释放（完成框选）"""
         if self.selection_start:
-            scene_pos = self.mapToScene(event.pos())
-            rect = QRectF(self.selection_start, scene_pos).normalized()
+            self._finish_selection(event.pos())
+        else:
+            super().mouseReleaseEvent(event)
 
-            # 检查框内的多边形
-            for item in self.polygon_items:
-                if rect.contains(item.boundingRect()):
-                    idx = item.data(0)
-                    if idx not in self.selected_polygon_indices:
-                        self.selected_polygon_indices.append(idx)
+    def _finish_selection(self, pos):
+        """完成框选并计算逻辑"""
+        if not self.selection_start:
+            return
 
-            self.batch_selection_changed.emit(self.selected_polygon_indices)
+        scene_pos = self.mapToScene(pos)
+        rect = QRectF(self.selection_start, scene_pos).normalized()
 
-            # 清除选择框
-            if self.selection_rect_item:
-                self.scene.removeItem(self.selection_rect_item)
-                self.selection_rect_item = None
+        # 找出框内的所有多边形索引
+        boxed_indices = set()
+        for item in self.polygon_items:
+            if rect.intersects(item.boundingRect()):
+                # 更精确的碰撞检测
+                poly_path = item.mapToScene(item.shape())
+                if poly_path.intersects(rect):
+                    boxed_indices.add(item.data(0))
 
-            self.selection_start = None
+        current_set = set(self.selected_polygon_indices)
 
-        super().mouseReleaseEvent(event)
+        # 根据模式应用集合运算
+        if self.selection_mode == 'invert':
+            # 反转：异或运算 (A ^ B) - 相同为假(剔除)，不同为真(保留/添加)
+            # 这实现了：选中的变未选，未选的变选中
+            new_selection = current_set ^ boxed_indices
 
-    def keyPressEvent(self, event):
-        """按键按下"""
-        if event.key() == Qt.Key.Key_Shift:
-            self.is_shift_pressed = True
+        elif self.selection_mode == 'subtract':
+            # 剔除：差集运算 (A - B)
+            new_selection = current_set - boxed_indices
 
-        super().keyPressEvent(event)
+        elif self.selection_mode == 'add':
+            # 强制添加：并集运算 (A | B)
+            new_selection = current_set | boxed_indices
 
-    def keyReleaseEvent(self, event):
-        """按键释放"""
-        if event.key() == Qt.Key.Key_Shift:
-            self.is_shift_pressed = False
+        else:
+            new_selection = current_set
 
-        super().keyReleaseEvent(event)
+        # 更新状态
+        self.selected_polygon_indices = list(new_selection)
+        self.batch_selection_changed.emit(self.selected_polygon_indices)
+        self._redraw_polygons()
+
+        # 清理
+        if self.selection_rect_item:
+            self.scene.removeItem(self.selection_rect_item)
+            self.selection_rect_item = None
+        self.selection_start = None
+        self.selection_mode = 'none'
