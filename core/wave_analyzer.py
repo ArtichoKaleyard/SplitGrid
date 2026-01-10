@@ -376,25 +376,56 @@ class WaveAnalyzer:
 
     def apply_directional_morphology_fixed(self, img: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """
-        修复版：应用定向形态学操作，不反转像素值
-        返回的图像中白色(255)表示检测到的线条
+        优化版：基于Sobel梯度和长矩形核的方向增强
+        优势：比Canny更抗噪，能有效连接断裂的网格线，且方向分离度更好
         """
-        # 边缘检测 - 产生白色边缘，黑色背景
-        edges = cv2.Canny(img, 50, 150)
+        # 1. 基础降噪 (轻微)
+        # 如果预处理已经做了高斯模糊，这里可以跳过或使用较小的核
+        blurred = cv2.GaussianBlur(img, (3, 3), 0)
 
-        # 创建定向形态学核
-        h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
-                                             (1, max(1, img.shape[0] // 20)))
-        v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT,
-                                             (max(1, img.shape[1] // 20), 1))
+        # 2. 计算梯度 (Sobel算子)
+        # cv2.CV_16S 防止溢出，ksize=3 为常用核大小
+        # grad_x: 垂直边缘 (检测纵向线)
+        grad_x = cv2.Sobel(blurred, cv2.CV_16S, 1, 0, ksize=3)
+        # grad_y: 水平边缘 (检测横向线)
+        grad_y = cv2.Sobel(blurred, cv2.CV_16S, 0, 1, ksize=3)
 
-        # 应用形态学操作，增强特定方向的线条
-        h_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, h_kernel)
-        v_enhanced = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, v_kernel)
+        # 转回 uint8
+        abs_grad_x = cv2.convertScaleAbs(grad_x)
+        abs_grad_y = cv2.convertScaleAbs(grad_y)
 
-        # **不进行像素值反转，保持白色线条(255)，黑色背景(0)**
-        print(f"方向增强结果 - H增强范围: [{np.min(h_enhanced)}, {np.max(h_enhanced)}] (白色=线条)")
-        print(f"方向增强结果 - V增强范围: [{np.min(v_enhanced)}, {np.max(v_enhanced)}] (白色=线条)")
+        # 3. 二值化 (Otsu自动阈值)
+        # 将灰度梯度转换为二值线条，去除弱边缘噪声
+        _, binary_v = cv2.threshold(abs_grad_x, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        _, binary_h = cv2.threshold(abs_grad_y, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        # 4. 定向形态学闭运算 (连接断线)
+        # 动态计算核的大小，取决于图像尺寸
+        h, w = img.shape
+
+        # 水平方向核：高度很小(1-3)，宽度较长(连接横线)
+        # 增加宽度因子 (w // 30) 可以连接更长的断线，但也可能连接噪声，需权衡
+        kernel_w = max(5, w // 40)
+        h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_w, 1))
+
+        # 垂直方向核：宽度很小(1-3)，高度较长(连接竖线)
+        kernel_h = max(5, h // 40)
+        v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, kernel_h))
+
+        # 执行闭运算 (先膨胀后腐蚀 -> 填补空隙)
+        # iterations=1 通常足够，噪点多可尝试增大核而不是增加迭代次数
+        h_enhanced = cv2.morphologyEx(binary_h, cv2.MORPH_CLOSE, h_kernel)
+        v_enhanced = cv2.morphologyEx(binary_v, cv2.MORPH_CLOSE, v_kernel)
+
+        # 5. (可选) 再次去除噪点 - 只有特定方向的线会被保留
+        # 使用开运算去除细小的非方向性噪声
+        h_enhanced = cv2.morphologyEx(h_enhanced, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 1)))
+        v_enhanced = cv2.morphologyEx(v_enhanced, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 3)))
+
+        print(f"方向增强优化完成 (Sobel+Morph):")
+        print(f"  水平核宽度: {kernel_w}, 垂直核高度: {kernel_h}")
+        print(f"  H增强范围: [{np.min(h_enhanced)}, {np.max(h_enhanced)}]")
+        print(f"  V增强范围: [{np.min(v_enhanced)}, {np.max(v_enhanced)}]")
 
         return h_enhanced, v_enhanced
 
