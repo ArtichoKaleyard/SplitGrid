@@ -2,7 +2,7 @@
 """波形分析器 - 支持行列方向独立的灵敏度调节"""
 import cv2
 import numpy as np
-from typing import List, Tuple, Optional, Dict, Any
+from typing import List, Tuple, Optional, Dict, Any, Callable
 from scipy.signal import find_peaks
 
 
@@ -11,26 +11,52 @@ class WaveAnalyzer:
 
     def __init__(self):
         self.debug_mode = False
-        self.debug_callback = None
+        self.debug_callback: Optional[Callable] = None
 
-    def set_debug_mode(self, enabled: bool, callback=None):
-        """设置调试模式"""
+    def set_debug_mode(self, enabled: bool, callback: Optional[Callable] = None):
+        """
+        设置调试模式
+
+        Args:
+            enabled: 是否启用调试
+            callback: 调试回调函数，签名为:
+                callback(debug_data: Dict[str, Any]) -> None
+
+                debug_data 包含:
+                {
+                    'h_proj': np.ndarray,
+                    'v_proj': np.ndarray,
+                    'h_internal_peaks': List[Dict],
+                    'v_internal_peaks': List[Dict],
+                    'h_boundary_peaks': List[Dict],
+                    'v_boundary_peaks': List[Dict],
+                    'corrected_img': np.ndarray,
+                    'h_enhanced': np.ndarray,
+                    'v_enhanced': np.ndarray,
+                    'wave_data': Dict,
+                    'border_margin': int,
+                    'sensitivity_h': float,
+                    'sensitivity_v': float
+                }
+        """
         self.debug_mode = enabled
         self.debug_callback = callback
 
-    def analyze_with_perspective_correction(self, gray_img: np.ndarray,
-                                            polygon_points: np.ndarray,
-                                            contrast_factor: float = 1.0,
-                                            min_blocks: int = 2,
-                                            max_blocks: int = 100,
-                                            sensitivity_h: float = 0.5,  # 修改：水平方向灵敏度
-                                            sensitivity_v: float = 0.5,  # 修改：垂直方向灵敏度
-                                            border_margin: int = 10,
-                                            split_mode: str = "uniform",
-                                            enable_directional_enhancement: bool = False,
-                                            use_equal_spacing_prior: bool = True,
-                                            force_invert: bool = False  # === 新增参数 ===
-                                            ) -> Tuple[int, int, Optional[dict]]:
+    def analyze_with_perspective_correction(
+        self,
+        gray_img: np.ndarray,
+        polygon_points: np.ndarray,
+        contrast_factor: float = 1.0,
+        min_blocks: int = 2,
+        max_blocks: int = 100,
+        sensitivity_h: float = 0.5,
+        sensitivity_v: float = 0.5,
+        border_margin: int = 10,
+        split_mode: str = "uniform",
+        enable_directional_enhancement: bool = False,
+        use_equal_spacing_prior: bool = True,
+        force_invert: bool = False
+    ) -> Tuple[int, int, Optional[dict]]:
         """
         修改版：支持行列方向独立的灵敏度设置和强制波形翻转
 
@@ -42,8 +68,9 @@ class WaveAnalyzer:
         """
         try:
             # 1. 透视矫正
-            corrected_img, perspective_matrix, inverse_matrix = self.apply_perspective_correction_with_matrix(gray_img,
-                                                                                                              polygon_points)
+            corrected_img, perspective_matrix, inverse_matrix = \
+                self.apply_perspective_correction_with_matrix(gray_img, polygon_points)
+
             if corrected_img is None or corrected_img.size == 0:
                 print("透视矫正失败，使用原始图像")
                 corrected_img = gray_img
@@ -87,7 +114,7 @@ class WaveAnalyzer:
             h_peaks, h_thresh_val = self.detect_peaks_with_prominence(h_proj_smooth, sensitivity_h)
             v_peaks, v_thresh_val = self.detect_peaks_with_prominence(v_proj_smooth, sensitivity_v)
 
-            # 6. 后处理：基于等间距先验优化波峰（可选）
+            # 6. 后处理：基于等间距先验优化波峰
             if use_equal_spacing_prior:
                 print("应用等间距先验优化...")
                 h_peaks = self.refine_peaks_by_grid_logic(h_peaks, h_proj_smooth)
@@ -113,8 +140,8 @@ class WaveAnalyzer:
                     'v_internal_peaks': v_internal_peaks,
                     'h_boundary_peaks': h_boundary_peaks,
                     'v_boundary_peaks': v_boundary_peaks,
-                    'h_actual_threshold': h_thresh_val,  # 新增：真实阈值
-                    'v_actual_threshold': v_thresh_val,  # 新增：真实阈值
+                    'h_actual_threshold': h_thresh_val,
+                    'v_actual_threshold': v_thresh_val,
                     'corrected_shape': corrected_img.shape,
                     'original_polygon': polygon_points.tolist(),
                     'perspective_matrix': perspective_matrix.tolist() if perspective_matrix is not None else None,
@@ -131,22 +158,37 @@ class WaveAnalyzer:
                     'v_actual_threshold': v_thresh_val
                 }
 
-            # 9. 调试显示（传递完整 wave_data）
+            # 9. 调试回调（框架无关）
             if self.debug_mode and self.debug_callback:
-                self.debug_callback(
-                    h_proj_smooth, v_proj_smooth,
-                    h_internal_peaks, v_internal_peaks,
-                    h_boundary_peaks, v_boundary_peaks,
-                    corrected_img, h_enhanced, v_enhanced,
-                    wave_data, border_margin, sensitivity_h, sensitivity_v)
+                debug_data = {
+                    'h_proj': h_proj_smooth,
+                    'v_proj': v_proj_smooth,
+                    'h_internal_peaks': h_internal_peaks,
+                    'v_internal_peaks': v_internal_peaks,
+                    'h_boundary_peaks': h_boundary_peaks,
+                    'v_boundary_peaks': v_boundary_peaks,
+                    'corrected_img': corrected_img,
+                    'h_enhanced': h_enhanced,
+                    'v_enhanced': v_enhanced,
+                    'wave_data': wave_data,
+                    'border_margin': border_margin,
+                    'sensitivity_h': sensitivity_h,
+                    'sensitivity_v': sensitivity_v
+                }
+                self.debug_callback(debug_data)
 
+            # 10. 打印日志
             enhancement_status = "启用" if enable_directional_enhancement else "禁用"
             prior_status = "启用" if use_equal_spacing_prior else "禁用"
             invert_status = "翻转" if force_invert else "正常"
-            print(f"波形分析结果 ({split_mode}模式, 方向增强: {enhancement_status}, 等间距先验: {prior_status}, 投影: {invert_status}):")
+
+            print(f"波形分析结果 ({split_mode}模式, 方向增强: {enhancement_status}, "
+                  f"等间距先验: {prior_status}, 投影: {invert_status}):")
             print(f"  边界设置: {border_margin}像素边距")
-            print(f"  水平方向: {len(h_internal_peaks)}条内部网格线, {len(h_boundary_peaks)}条边界线 (灵敏度={sensitivity_h:.2f}, 实际阈值={h_thresh_val:.3f})")
-            print(f"  垂直方向: {len(v_internal_peaks)}条内部网格线, {len(v_boundary_peaks)}条边界线 (灵敏度={sensitivity_v:.2f}, 实际阈值={v_thresh_val:.3f})")
+            print(f"  水平方向: {len(h_internal_peaks)}条内部网格线, {len(h_boundary_peaks)}条边界线 "
+                  f"(灵敏度={sensitivity_h:.2f}, 实际阈值={h_thresh_val:.3f})")
+            print(f"  垂直方向: {len(v_internal_peaks)}条内部网格线, {len(v_boundary_peaks)}条边界线 "
+                  f"(灵敏度={sensitivity_v:.2f}, 实际阈值={v_thresh_val:.3f})")
             print(f"  推荐: {rows}行 x {cols}列")
 
             return rows, cols, wave_data

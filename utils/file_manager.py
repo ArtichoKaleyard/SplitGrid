@@ -6,10 +6,9 @@ import json
 import shutil
 from datetime import datetime
 from typing import Optional, Dict, Any, List
-from PIL import Image
 import cv2
 import numpy as np
-
+from typing import Optional, Dict, Any, List
 
 class FileManager:
     """文件管理器"""
@@ -39,18 +38,38 @@ class FileManager:
         return False
 
     def load_image(self, filename: str) -> Optional[np.ndarray]:
-        """加载图像文件"""
+        """
+        加载图像 - 纯 OpenCV/Numpy 实现
+        解决中文路径问题，避免 PIL 与 PyQt6 的底层 DLL 冲突导致的闪退
+        """
         if not self.dataset_path:
             return None
 
         image_path = os.path.join(self.dataset_path, filename)
         try:
-            # 使用PIL读取图片，避免中文路径问题
-            pil_image = Image.open(image_path)
-            # 转换为OpenCV格式
-            return cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
+            # 1. 使用 numpy 读取文件流（绕过 OpenCV 无法读取中文路径的限制）
+            #    注意：对于大文件，这比 PIL 更快且更节省内存，因为它直接读入二进制
+            stream = np.fromfile(image_path, dtype=np.uint8)
+
+            # 2. 检查读取是否成功
+            if stream is None or stream.size == 0:
+                print(f"文件读取为空: {filename}")
+                return None
+
+            # 3. 使用 OpenCV 解码（直接在 C++ 层解码，不经过 Python 层的 PIL 转换）
+            #    IMREAD_COLOR: 忽略 Alpha 通道，强制转为 BGR，这对波形分析更安全
+            #    IMREAD_UNCHANGED: 如果你需要保留透明通道，改用这个
+            image = cv2.imdecode(stream, cv2.IMREAD_COLOR)
+
+            if image is None:
+                print(f"解码失败: {filename} (可能文件已损坏)")
+                return None
+
+            return image
+
         except Exception as e:
-            print(f"图像加载错误: {str(e)}")
+            # 这样可以捕获 Python 层的错误，而不是让进程直接崩掉
+            print(f"加载图像时发生异常: {e}")
             return None
 
     def load_labels(self, filename: str) -> Optional[Dict[str, Any]]:
