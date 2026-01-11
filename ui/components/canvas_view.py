@@ -1,15 +1,207 @@
 # ui/components/canvas_view.py
 from PyQt6.QtWidgets import (QGraphicsView, QGraphicsScene, QGraphicsPixmapItem,
-                             QGraphicsPolygonItem)
-from PyQt6.QtCore import Qt, pyqtSignal, QPointF, QRectF
-from PyQt6.QtGui import QPixmap, QImage, QPen, QColor, QPolygonF, QBrush, QPainter
+                             QGraphicsPolygonItem, QWidget, QGraphicsOpacityEffect)
+from PyQt6.QtCore import (Qt, pyqtSignal, QPointF, QRectF, QSize, QPropertyAnimation,
+                          QEasingCurve, QTimer, QPoint)
+from PyQt6.QtGui import (QPixmap, QImage, QPen, QColor, QPolygonF, QBrush,
+                         QPainter, QPaintEvent, QMouseEvent)
 import numpy as np
 import cv2
 from typing import List, Dict, Optional
 
+class MinimapWidget(QWidget):
+    """
+    悬浮总览图
+    1. 动态透明度：操作时清晰，闲置时半透明
+    2. 交互导航：点击或拖动直接定位视图
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(260, 180)  # 稍微加大一点尺寸
+
+        # 样式：深色背景，圆角，白色边框
+        self.setStyleSheet("""
+            background-color: rgb(20, 20, 20); 
+            border: 1px solid #666; 
+            border-radius: 6px;
+        """)
+
+        # 数据
+        self.pixmap: Optional[QPixmap] = None
+        self.viewport_rect: QRectF = QRectF()
+        self.scene_rect: QRectF = QRectF()
+
+        # 绘图偏移量 (用于居中图片)
+        self.draw_offset_x = 0
+        self.draw_offset_y = 0
+        self.draw_scale = 1.0
+
+        # ===== 动画与透明度效果 =====
+        self.opacity_effect = QGraphicsOpacityEffect(self)
+        self.setGraphicsEffect(self.opacity_effect)
+
+        # 动画对象
+        self.anim = QPropertyAnimation(self.opacity_effect, b"opacity")
+        self.anim.setDuration(400) # 渐变时长 400ms
+        self.anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+
+        # 闲置计时器
+        self.idle_timer = QTimer(self)
+        self.idle_timer.setInterval(800) # 800ms 无操作后变淡
+        self.idle_timer.setSingleShot(True)
+        self.idle_timer.timeout.connect(self.fade_out)
+
+        # 初始状态：隐藏且透明
+        self.opacity_effect.setOpacity(0.0)
+        self.hide()
+
+        # 交互状态
+        self.is_dragging = False
+
+    def set_image(self, image: np.ndarray):
+        """设置缩略图"""
+        if image is None:
+            self.pixmap = None
+            self.hide()
+            return
+
+        # 生成缩略图 (保持比例，填满宽度或高度)
+        h, w = image.shape[:2]
+        # BGR -> RGB
+        rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888)
+        full_pixmap = QPixmap.fromImage(qimg)
+
+        # 缩放图片以适应控件 (保持比例)
+        self.pixmap = full_pixmap.scaled(
+            self.size() - QSize(10, 10), # 留出内边距
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation
+        )
+
+        # 计算居中偏移
+        self.draw_offset_x = (self.width() - self.pixmap.width()) / 2
+        self.draw_offset_y = (self.height() - self.pixmap.height()) / 2
+
+        self.show()
+        self.activate() # 设置图片后立即显示一下
+        self.update()
+
+    def update_view(self, visible_rect: QRectF, scene_rect: QRectF):
+        """更新可视区域框"""
+        self.viewport_rect = visible_rect
+        self.scene_rect = scene_rect
+        self.update()
+
+    # ===== 动画逻辑 =====
+
+    def activate(self):
+        """激活状态：高不透明度"""
+        # 如果正在进行淡入动画或已经是不透明状态，重置闲置计时器即可
+        if self.opacity_effect.opacity() < 0.8:
+            self.anim.stop()
+            self.anim.setStartValue(self.opacity_effect.opacity())
+            self.anim.setEndValue(0.9) # 激活时不完全不透明，保留一点质感
+            self.anim.start()
+
+        # 重置闲置倒计时
+        self.idle_timer.start()
+
+    def fade_out(self):
+        """闲置状态：低不透明度"""
+        # 鼠标悬停时不淡出
+        if self.underMouse():
+            self.idle_timer.start()
+            return
+
+        self.anim.stop()
+        self.anim.setStartValue(self.opacity_effect.opacity())
+        self.anim.setEndValue(0.2) # 闲置时很淡
+        self.anim.start()
+
+    # ===== 事件处理 =====
+
+    def enterEvent(self, event):
+        """鼠标进入：立即激活"""
+        self.activate()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        """鼠标离开：启动倒计时"""
+        self.idle_timer.start()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent):
+        """鼠标按下：跳转视图"""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.is_dragging = True
+            self._move_canvas_to_pos(event.pos())
+            self.activate()
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        """鼠标拖拽：连续移动视图"""
+        if self.is_dragging:
+            self._move_canvas_to_pos(event.pos())
+            self.activate()
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.is_dragging = False
+
+    def _move_canvas_to_pos(self, widget_pos: QPoint):
+        """将控件坐标映射到场景坐标并移动画布中心"""
+        if not self.scene_rect.isValid() or not self.pixmap:
+            return
+
+        # 1. 去除偏移量，获取在图片内的相对坐标
+        rel_x = widget_pos.x() - self.draw_offset_x
+        rel_y = widget_pos.y() - self.draw_offset_y
+
+        # 2. 计算比例 (Scene / Pixmap)
+        scale_x = self.scene_rect.width() / self.pixmap.width()
+        scale_y = self.scene_rect.height() / self.pixmap.height()
+
+        # 3. 映射到场景坐标
+        scene_x = rel_x * scale_x
+        scene_y = rel_y * scale_y
+
+        # 4. 移动 CanvasView 中心
+        # 注意：这里需要调用 parent (CanvasView) 的 centerOn 方法
+        view: 'CanvasView' = self.parent()
+        if view:
+            view.centerOn(scene_x, scene_y)
+
+    def paintEvent(self, event: QPaintEvent):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # 1. 绘制背景图
+        if self.pixmap:
+            # 绘制图片
+            painter.drawPixmap(int(self.draw_offset_x), int(self.draw_offset_y), self.pixmap)
+
+            # 2. 计算视野框
+            if self.scene_rect.isValid() and self.scene_rect.width() > 0:
+                # 计算缩放比例 (Minimap / Scene)
+                scale_x = self.pixmap.width() / self.scene_rect.width()
+                scale_y = self.pixmap.height() / self.scene_rect.height()
+
+                # 视口在 Minimap 中的位置
+                rect_x = (self.viewport_rect.x() - self.scene_rect.x()) * scale_x + self.draw_offset_x
+                rect_y = (self.viewport_rect.y() - self.scene_rect.y()) * scale_y + self.draw_offset_y
+                rect_w = self.viewport_rect.width() * scale_x
+                rect_h = self.viewport_rect.height() * scale_y
+
+                # 绘制红框 (带填充，增强可视性)
+                pen = QPen(QColor(255, 60, 60), 1.5)
+                painter.setPen(pen)
+                # 填充稍微明显一点，表示当前区域
+                painter.setBrush(QColor(255, 255, 255, 40))
+                painter.drawRect(QRectF(rect_x, rect_y, rect_w, rect_h))
+
 
 class CanvasView(QGraphicsView):
-    """画布视图 - 支持高级框选交互 (反转/剔除/强制添加)"""
+    """画布视图 - 支持高级框选交互与总览图"""
 
     polygon_clicked = pyqtSignal(int)
     batch_selection_changed = pyqtSignal(list)
@@ -26,6 +218,11 @@ class CanvasView(QGraphicsView):
         # 默认设置为拖拽模式
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+
+        # 隐藏滚动条 (可选，根据喜好，这里保留滚动条但用Minimap导航)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
 
         # 数据
         self.image_item: Optional[QGraphicsPixmapItem] = None
@@ -43,7 +240,51 @@ class CanvasView(QGraphicsView):
         # 交互状态
         self.selection_rect_item: Optional[QGraphicsPolygonItem] = None
         self.selection_start: Optional[QPointF] = None
-        self.selection_mode: str = 'none'  # 'invert', 'subtract', 'add'
+        self.selection_mode: str = 'none'
+
+        # ===== 初始化总览图 (Minimap) =====
+        self.minimap = MinimapWidget(self)
+        self.minimap.move(20, 20) # 初始位置，会被 resizeEvent 覆盖
+
+    def resizeEvent(self, event):
+        """窗口大小改变时调整 Minimap 位置"""
+        super().resizeEvent(event)
+        # 将 Minimap 放置在右下角，留出滚动条的空间
+        m_w = self.minimap.width()
+        m_h = self.minimap.height()
+        # 减去滚动条宽度大概 20px，再加点边距
+        x = self.width() - m_w - 25
+        y = self.height() - m_h - 25
+        self.minimap.move(x, y)
+        self._update_minimap()
+
+    def scrollContentsBy(self, dx, dy):
+        """滚动时更新 Minimap"""
+        super().scrollContentsBy(dx, dy)
+        self._update_minimap()
+        # 滚动时激活总览图显示
+        self.minimap.activate()
+
+    def _update_minimap(self):
+        """计算视野并更新 Minimap"""
+        if not self.image_item:
+            return
+
+        # 获取视口在场景中的矩形
+        viewport_rect = self.mapToScene(self.viewport().rect()).boundingRect()
+        scene_rect = self.scene.sceneRect()
+
+        self.minimap.update_view(viewport_rect, scene_rect)
+
+    def fit_to_window(self):
+        """适应窗口显示 (重置视图)"""
+        if self.image_item:
+            # 确保场景矩形正确
+            self.scene.setSceneRect(self.image_item.boundingRect())
+            # 适应视图
+            self.fitInView(self.image_item, Qt.AspectRatioMode.KeepAspectRatio)
+            # 刷新 Minimap
+            self._update_minimap()
 
     def set_image(self, image: np.ndarray):
         """设置图像"""
@@ -63,8 +304,14 @@ class CanvasView(QGraphicsView):
         self.image_item = QGraphicsPixmapItem(pixmap)
         self.scene.addItem(self.image_item)
 
+        # 关键：设置 Scene 的范围，这对滚动条和 fitInView 很重要
+        self.scene.setSceneRect(0, 0, width, height)
+
         # 适应视图
-        self.fitInView(self.image_item, Qt.AspectRatioMode.KeepAspectRatio)
+        self.fit_to_window()
+
+        # 更新 Minimap 图像
+        self.minimap.set_image(image)
 
     def set_labels(self, labels: Dict):
         """设置标注数据"""
@@ -161,6 +408,11 @@ class CanvasView(QGraphicsView):
             self.scale(factor, factor)
         else:
             self.scale(1 / factor, 1 / factor)
+
+        # 缩放后更新 Minimap
+        self._update_minimap()
+        # [新增] 缩放时激活总览图显示
+        self.minimap.activate()
 
     # ==================== 核心交互修改 ====================
 

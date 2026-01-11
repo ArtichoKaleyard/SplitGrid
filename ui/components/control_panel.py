@@ -100,10 +100,12 @@ class ControlPanel(ScrollArea):
         super().__init__(parent)
         self.setWidgetResizable(True)
         self.setMinimumWidth(100)
-        self.setMaximumWidth(400)
+        self.setMaximumWidth(300)
 
         # 容器
         container = QWidget()
+        container.setMinimumWidth(280)
+        container.setMaximumWidth(300)
         layout = QVBoxLayout(container)
         layout.setSpacing(10) # 卡片间距
 

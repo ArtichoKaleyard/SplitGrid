@@ -1,10 +1,11 @@
 # ui/main_window.py
 from PyQt6.QtWidgets import QWidget, QFrame, QMainWindow, QVBoxLayout, QSplitter, QStatusBar, QLabel, QHBoxLayout
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QEvent
 from PyQt6.QtGui import QKeySequence, QShortcut, QAction
 from qfluentwidgets import (FluentWindow, NavigationItemPosition, FluentIcon,
                             TransparentPushButton, setTheme, Theme, isDarkTheme, MessageBox,
-                            TransparentToolButton, RoundMenu,  CommandBar, Action, ToolButton, ToggleToolButton)
+                            TransparentToolButton, RoundMenu,  CommandBar, Action, ToolTipFilter, ToolTipPosition,
+                            ToggleToolButton, InfoBar, InfoBarPosition)
 import numpy as np
 import cv2
 from typing import Optional, List
@@ -111,6 +112,9 @@ class MainWindow(FluentWindow):
         self.debug_panel.resize(1400, 900)
         self.debug_panel.hide()
 
+        # 安装事件过滤器以监听关闭/隐藏事件
+        self.debug_panel.installEventFilter(self)
+
         # 连接调试回调
         self.wave_analyzer.set_debug_mode(True, self.debug_panel.update_display)
 
@@ -124,6 +128,13 @@ class MainWindow(FluentWindow):
         toolbar_layout = QHBoxLayout(toolbar_container)
         toolbar_layout.setContentsMargins(10, 5, 10, 5)
         toolbar_layout.setSpacing(5)
+
+        # 定义一个辅助函数，用于快速添加优雅的 Fluent ToolTip
+        def add_fluent_tooltip(widget, text):
+            widget.setToolTip(text)
+            # installEventFilter 是实现原生 Fluent 风格提示的关键
+            # 300 是显示延迟(ms)，BOTTOM 表示在按钮下方显示
+            widget.installEventFilter(ToolTipFilter(widget, showDelay=300, position=ToolTipPosition.BOTTOM))
 
         # ===== 左侧：常用菜单 =====
 
@@ -140,7 +151,7 @@ class MainWindow(FluentWindow):
         # 视图
         view_btn = TransparentPushButton(FluentIcon.VIEW, "视图", self)
         view_menu = RoundMenu(parent=self)
-        view_menu.addAction(Action(FluentIcon.ZOOM, "重置缩放", triggered=self.canvas_view.resetTransform, shortcut="R"))
+        view_menu.addAction(Action(FluentIcon.ZOOM, "重置缩放", triggered=self.canvas_view.fit_to_window, shortcut="R"))
         view_menu.addAction(Action(FluentIcon.COMMAND_PROMPT, "快捷键列表", triggered=self._show_shortcuts_help))
         view_btn.clicked.connect(lambda: view_menu.exec(view_btn.mapToGlobal(view_btn.rect().bottomLeft())))
         toolbar_layout.addWidget(view_btn)
@@ -150,38 +161,53 @@ class MainWindow(FluentWindow):
 
         # ===== 右侧：高频功能区 =====
 
+        # 新增：强制波形翻转
+        # 使用 MARKET 图标代替，表示波动的翻转，或者使用 SYNC
+        self.invert_btn = ToggleToolButton(FluentIcon.MARKET, self)
+        self.invert_btn.clicked.connect(lambda c: self.state.update_parameters(force_invert=c))
+        add_fluent_tooltip(self.invert_btn, "强制波形翻转 (反色)") # 使用辅助函数
+        toolbar_layout.addWidget(self.invert_btn)
+
+        # 分隔线
+        line1 = QFrame()
+        line1.setFrameShape(QFrame.Shape.VLine)
+        line1.setFrameShadow(QFrame.Shadow.Sunken)
+        line1.setFixedHeight(16)
+        line1.setStyleSheet("color: #ccc;") # 这里的线条颜色如果想更原生，也可以用 Theme.color()，但暂时这样足够
+        toolbar_layout.addWidget(line1)
+
         # 1. 撤销
         self.undo_action_btn = TransparentToolButton(FluentIcon.ROTATE, self)
-        self.undo_action_btn.setToolTip("撤销 (Ctrl+Z)")
         self.undo_action_btn.clicked.connect(self.undo_action)
-        self.undo_action_btn.setEnabled(False) # 初始禁用
+        self.undo_action_btn.setEnabled(False)
+        add_fluent_tooltip(self.undo_action_btn, "撤销 (Ctrl+Z)")
         toolbar_layout.addWidget(self.undo_action_btn)
 
         # 2. 重做
         self.redo_action_btn = TransparentToolButton(FluentIcon.SYNC, self)
-        self.redo_action_btn.setToolTip("重做 (Ctrl+Y)")
         self.redo_action_btn.clicked.connect(self.redo_action)
-        self.redo_action_btn.setEnabled(False) # 初始禁用
+        self.redo_action_btn.setEnabled(False)
+        add_fluent_tooltip(self.redo_action_btn, "重做 (Ctrl+Y)")
         toolbar_layout.addWidget(self.redo_action_btn)
 
         # 分隔线
-        line = QFrame()
-        line.setFrameShape(QFrame.Shape.VLine)
-        line.setFrameShadow(QFrame.Shadow.Sunken)
-        line.setFixedHeight(16)
-        line.setStyleSheet("color: #ccc;")
-        toolbar_layout.addWidget(line)
+        line2 = QFrame()
+        line2.setFrameShape(QFrame.Shape.VLine)
+        line2.setFrameShadow(QFrame.Shadow.Sunken)
+        line2.setFixedHeight(16)
+        line2.setStyleSheet("color: #ccc;")
+        toolbar_layout.addWidget(line2)
 
         # 3. 调试模式开关
         self.debug_btn = ToggleToolButton(FluentIcon.CODE, self)
-        self.debug_btn.setToolTip("显示调试窗口 (D)")
         self.debug_btn.clicked.connect(lambda: self.toggle_debug_window(self.debug_btn.isChecked()))
+        add_fluent_tooltip(self.debug_btn, "显示调试窗口 (D)")
         toolbar_layout.addWidget(self.debug_btn)
 
         # 4. 关于
         help_btn = TransparentToolButton(FluentIcon.HELP, self)
-        help_btn.setToolTip("关于")
         help_btn.clicked.connect(self._show_about)
+        add_fluent_tooltip(help_btn, "关于")
         toolbar_layout.addWidget(help_btn)
 
         # 添加到布局
@@ -237,10 +263,10 @@ class MainWindow(FluentWindow):
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.control_panel.clear_selection_requested.emit)
 
         # 视图快捷键
-        QShortcut(QKeySequence("R"), self, self.canvas_view.resetTransform)
+        QShortcut(QKeySequence("R"), self, self.canvas_view.fit_to_window)
 
         # 调试快捷键
-        QShortcut(QKeySequence("D"), self, lambda: self.toggle_debug_window(not self.debug_panel.isVisible()))
+        QShortcut(QKeySequence("D"), self, lambda: self.debug_btn.click()) # 触发按钮点击，保持同步
 
     def _connect_signals(self):
         """连接所有信号槽"""
@@ -257,6 +283,8 @@ class MainWindow(FluentWindow):
         self.file_panel.label_path_set.connect(self.on_label_path_set)
         self.file_panel.prev_image_requested.connect(self._prev_image)
         self.file_panel.next_image_requested.connect(self._next_image)
+        # 接收并显示全局消息
+        self.file_panel.show_message_signal.connect(self.show_global_message)
 
         # ===== 画布信号 =====
         self.canvas_view.polygon_clicked.connect(self.on_polygon_clicked)
@@ -275,6 +303,52 @@ class MainWindow(FluentWindow):
         # ===== 调试面板信号 =====
         self.debug_panel.threshold_clicked.connect(self.on_debug_threshold_set)
 
+    # ==================== 事件过滤器 (监听子窗口事件) ====================
+    def eventFilter(self, obj, event):
+        """处理子窗口事件"""
+        if hasattr(self, 'debug_panel') and obj == self.debug_panel:
+            # 监听隐藏或关闭事件
+            if event.type() in (QEvent.Type.Hide, QEvent.Type.Close):
+                # 只有当按钮是选中状态时才取消选中，避免递归信号
+                if hasattr(self, 'debug_btn') and self.debug_btn.isChecked():
+                    self.debug_btn.setChecked(False)
+
+        return super().eventFilter(obj, event)
+
+    # ==================== 槽函数：全局消息 ====================
+    def show_global_message(self, type_str: str, title: str, content: str):
+        """显示全局通知 (右上角弹窗)"""
+        if type_str == 'success':
+            InfoBar.success(
+                title=title,
+                content=content,
+                orient=Qt.Orientation.Horizontal,
+                isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=2000,
+                parent=self
+            )
+        elif type_str == 'warning':
+            InfoBar.warning(
+                title=title,
+                content=content,
+                orient=Qt.Orientation.Horizontal,
+                isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=2500,
+                parent=self
+            )
+        elif type_str == 'error':
+            InfoBar.error(
+                title=title,
+                content=content,
+                orient=Qt.Orientation.Horizontal,
+                isClosable=True,
+                position=InfoBarPosition.TOP_RIGHT,
+                duration=3000,
+                parent=self
+            )
+
     # ==================== 槽函数：状态响应 ====================
 
     def on_image_changed(self, image: np.ndarray):
@@ -288,6 +362,12 @@ class MainWindow(FluentWindow):
     def on_parameters_changed(self, params):
         """参数变化时更新控制面板和预览"""
         self.control_panel.update_parameters(params)
+
+        # 同步顶部工具栏按钮状态
+        if hasattr(params, 'force_invert'):
+            if self.invert_btn.isChecked() != params.force_invert:
+                self.invert_btn.setChecked(params.force_invert)
+
         self.update_preview()
         self._update_status_bar()
 
@@ -391,9 +471,10 @@ class MainWindow(FluentWindow):
         success = self.label_manager.save_labels(filename, self.state.current_labels)
 
         if success:
-            self.status_label.setText(f"标注已保存: {filename}")
+            # 使用全局通知代替状态栏文本
+            self.show_global_message('success', '保存成功', f"已保存至: {filename}")
         else:
-            self.status_label.setText(f"保存失败: {filename}")
+            self.show_global_message('error', '保存失败', f"无法保存文件: {filename}")
 
     # ==================== 槽函数：画布交互 ====================
 
@@ -628,6 +709,7 @@ class MainWindow(FluentWindow):
         """切换调试窗口"""
         if show:
             self.debug_panel.show()
+            self.debug_panel.activateWindow() # 确保窗口在最前
         else:
             self.debug_panel.hide()
 
@@ -699,7 +781,7 @@ class MainWindow(FluentWindow):
         about_text = """
 阵列分割标注工具 - Fluent Edition
 
-版本: 3.0
+版本: 3.0-alpha
 基于: PyQt6 + PyQt-Fluent-Widgets
 
 主要特性：
