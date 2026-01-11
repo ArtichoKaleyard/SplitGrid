@@ -1,10 +1,10 @@
 # ui/main_window.py
 from PyQt6.QtWidgets import QWidget, QFrame, QMainWindow, QVBoxLayout, QSplitter, QStatusBar, QLabel, QHBoxLayout
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QEvent
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QEvent
 from PyQt6.QtGui import QKeySequence, QShortcut, QAction
 from qfluentwidgets import (FluentWindow, NavigationItemPosition, FluentIcon,
                             TransparentPushButton, setTheme, Theme, isDarkTheme, MessageBox,
-                            TransparentToolButton, RoundMenu,  CommandBar, Action, ToolTipFilter, ToolTipPosition,
+                            TransparentToolButton, RoundMenu,  StateToolTip, Action, ToolTipFilter, ToolTipPosition,
                             ToggleToolButton, InfoBar, InfoBarPosition)
 import numpy as np
 import cv2
@@ -20,6 +20,7 @@ from ui.components.canvas_view import CanvasView
 from ui.components.control_panel import ControlPanel
 from ui.components.file_panel import FilePanel
 from ui.components.debug_panel import DebugPanel
+from ui.dialogs.batch_manager import BatchManager
 
 
 class MainWindow(FluentWindow):
@@ -52,6 +53,9 @@ class MainWindow(FluentWindow):
         self._init_status_bar()
         self._init_shortcuts()
         self._connect_signals()
+
+        # =================== 初始化批量管理器 ===================
+        self.batch_manager = BatchManager(self)
 
         # 设置主题
         setTheme(Theme.AUTO)
@@ -294,9 +298,9 @@ class MainWindow(FluentWindow):
         self.control_panel.parameter_changed.connect(self.on_control_parameter_changed)
         self.control_panel.recommend_requested.connect(self.recommend_parameters)
         self.control_panel.apply_split_requested.connect(self.apply_split)
-        self.control_panel.batch_analyze_requested.connect(self.batch_analyze)
-        self.control_panel.batch_apply_requested.connect(self.apply_batch_split)
-        self.control_panel.batch_cancel_requested.connect(self._cancel_batch_operation)
+        # self.control_panel.batch_analyze_requested.connect(self.batch_analyze)
+        # self.control_panel.batch_apply_requested.connect(self.apply_batch_split)
+        # self.control_panel.batch_cancel_requested.connect(self._cancel_batch_operation)
         self.control_panel.select_all_requested.connect(self._select_all_polygons)
         self.control_panel.clear_selection_requested.connect(self._clear_selection)
 
