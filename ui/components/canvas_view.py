@@ -413,7 +413,7 @@ class CanvasView(QGraphicsView):
                     polygon = QPolygonF([QPointF(p[0], p[1]) for p in points])
                     # 非交互模式使用半透明紫色，表示预览
                     if self.non_interactive_preview_mode:
-                        pen = QPen(QColor(156, 39, 176, 150), 1, Qt.PenStyle.DashLine)
+                        pen = QPen(QColor(156, 39, 176, 150), 2, Qt.PenStyle.DashLine)
                     else:
                         pen = QPen(QColor(156, 39, 176), 2)
                     self.preview_items.append(self.scene.addPolygon(polygon, pen))
