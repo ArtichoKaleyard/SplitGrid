@@ -21,6 +21,8 @@ from ui.components.control_panel import ControlPanel
 from ui.components.file_panel import FilePanel
 from ui.components.debug_panel import DebugPanel
 from ui.dialogs.batch_manager import BatchManager
+from ui.home_interface import HomeInterface
+from ui.split_interface import SplitInterface
 
 
 class MainWindow(FluentWindow):
@@ -43,11 +45,17 @@ class MainWindow(FluentWindow):
 
         # 图像文件列表
         self.image_files: List[str] = []
+        self.dataset_path: Optional[str] = None
         self.current_image_idx: int = 0
 
-        # ==================== 初始化 UI 组件 ====================
+        # ==================== 初始化工作区组件 ====================
+        # 这些组件被 HomeInterface 和 SplitInterface 共享
+        self.file_panel = FilePanel(self)
+        self.canvas_view = CanvasView(self)
+        self.control_panel = ControlPanel(self)
+
+        # ==================== 初始化导航和界面 ====================
         self._init_navigation()
-        self._init_main_interface()
         self._init_debug_window()
         self._init_toolbar()
         self._init_status_bar()
@@ -71,12 +79,20 @@ class MainWindow(FluentWindow):
     def _init_navigation(self):
         """初始化导航栏（左侧）"""
         # 主页
-        self.homeInterface = QWidget()
-        self.homeInterface.setObjectName("homeInterface")
+        self.homeInterface = HomeInterface(self)
         self.addSubInterface(
             self.homeInterface,
             FluentIcon.HOME,
             '主页',
+            NavigationItemPosition.TOP
+        )
+
+        # 分割标注页
+        self.splitInterface = SplitInterface(self)
+        self.addSubInterface(
+            self.splitInterface,
+            FluentIcon.CUT,
+            '分割标注',
             NavigationItemPosition.TOP
         )
 
@@ -90,32 +106,19 @@ class MainWindow(FluentWindow):
             NavigationItemPosition.BOTTOM
         )
 
-    def _init_main_interface(self):
-        """初始化主界面布局"""
-        # 主容器（水平分割）
-        main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        # 连接主页信号
+        self.homeInterface.dataset_selected.connect(self.on_dataset_loaded)
+        self.homeInterface.label_path_selected.connect(self.on_label_path_set)
+        self.homeInterface.navigate_to_split.connect(self._navigate_to_split)
 
-        # ===== 左侧：文件面板 =====
-        self.file_panel = FilePanel(self)
-        main_splitter.addWidget(self.file_panel)
+    def _navigate_to_split(self):
+        """导航到分割标注页"""
+        self.switchTo(self.splitInterface)
 
-        # ===== 中央：画布视图 =====
-        self.canvas_view = CanvasView(self)
-        main_splitter.addWidget(self.canvas_view)
-
-        # ===== 右侧：控制面板 =====
-        self.control_panel = ControlPanel(self)
-        main_splitter.addWidget(self.control_panel)
-
-        # 设置分割比例 (1:4:2)
-        main_splitter.setStretchFactor(0, 1)
-        main_splitter.setStretchFactor(1, 4)
-        main_splitter.setStretchFactor(2, 2)
-
-        # 添加到主页
-        layout = QVBoxLayout(self.homeInterface)
-        layout.addWidget(main_splitter)
-        layout.setContentsMargins(0, 0, 0, 0)
+        # 界面切换会导致 CanvasView 大小发生变化
+        # 如果在界面未显示时加载了图片，fitInView 会失效
+        # 这里使用延时 100ms 等待布局刷新，然后强制适应窗口
+        QTimer.singleShot(100, self.canvas_view.fit_to_window)
 
     def _init_debug_window(self):
         """初始化调试窗口（独立窗口）"""
@@ -222,10 +225,10 @@ class MainWindow(FluentWindow):
         add_fluent_tooltip(help_btn, "关于")
         toolbar_layout.addWidget(help_btn)
 
-        # 添加到布局
-        main_layout = self.homeInterface.layout()
-        if main_layout:
-            main_layout.insertWidget(0, toolbar_container)
+        # 添加到分割标注页面顶部
+        split_layout = self.splitInterface.layout()
+        if split_layout:
+            split_layout.insertWidget(0, toolbar_container)
 
     def _init_status_bar(self):
         """初始化状态栏"""
@@ -259,10 +262,10 @@ class MainWindow(FluentWindow):
         status_layout.addWidget(self.status_label)
         status_layout.addWidget(self.params_label)
 
-        # 添加到主页底部
-        main_layout = self.homeInterface.layout()
-        if main_layout:
-            main_layout.addWidget(status_container)
+        # 添加到分割标注页面底部
+        split_layout = self.splitInterface.layout()
+        if split_layout:
+            split_layout.addWidget(status_container)
 
     def _init_shortcuts(self):
         """初始化快捷键"""
@@ -485,6 +488,9 @@ class MainWindow(FluentWindow):
         self.dataset_path = dataset_path
         self.file_manager.set_dataset_path(dataset_path)
 
+        # 同步数据到 FilePanel UI，让其显示列表并更新状态
+        self.file_panel.update_file_list(file_list, dataset_path)
+
         if self.image_files:
             self.current_image_idx = 0
             self.load_current_image()
@@ -492,6 +498,9 @@ class MainWindow(FluentWindow):
     def on_label_path_set(self, label_path: str):
         """标注路径设置完成"""
         self.label_manager.set_label_path(label_path)
+
+        # 同步状态到 FilePanel UI (触发可能的折叠)
+        self.file_panel.update_label_status(label_path)
 
         if self.image_files:
             self.load_current_labels()

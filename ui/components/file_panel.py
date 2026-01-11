@@ -89,6 +89,9 @@ class FilePanel(CardWidget):
         self._has_images = False
         self._has_labels = False
 
+        self._init_ui()
+
+    def _init_ui(self):
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
         # 适当减小外层边距，因为内部有卡片
@@ -152,6 +155,46 @@ class FilePanel(CardWidget):
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
+    def update_file_list(self, files: list, path: str):
+        """
+        [新增] 外部更新文件列表 (供 HomeInterface 跳转时调用)
+        """
+        self.file_list.clear()
+        self.file_list.addItems(files)
+
+        self.prev_btn.setEnabled(len(files) > 0)
+        self.next_btn.setEnabled(len(files) > 0)
+
+        self.status_label.setText(f"已加载 {len(files)} 张图像")
+
+        # 标记状态并检查折叠
+        self._has_images = True
+        self._check_auto_collapse()
+
+    def update_label_status(self, path: str):
+        """
+        [新增] 外部更新标注状态 (供 HomeInterface 跳转时调用)
+        """
+        current_text = self.status_label.text()
+        dir_name = os.path.basename(path)
+
+        # 避免重复显示
+        if f"标注: {dir_name}" not in current_text:
+            if "已加载" in current_text:
+                self.status_label.setText(f"{current_text}\n标注: {dir_name}")
+            else:
+                self.status_label.setText(f"标注目录: {dir_name}")
+
+        # 标记状态并检查折叠
+        self._has_labels = True
+        self._check_auto_collapse()
+
+    def _check_auto_collapse(self):
+        """如果图片和标注都已加载，自动折叠导入面板"""
+        if self._has_images and self._has_labels:
+            if self.import_card.expanded:
+                self.import_card.set_expanded(False)
+
     def _select_dataset(self):
         """选择数据集"""
         from PyQt6.QtWidgets import QFileDialog
@@ -171,25 +214,12 @@ class FilePanel(CardWidget):
                 )
                 return
 
-            self.file_list.clear()
-            self.file_list.addItems(files)
-
-            self.prev_btn.setEnabled(len(files) > 0)
-            self.next_btn.setEnabled(len(files) > 0)
-
-            self.status_label.setText(f"已加载 {len(files)} 张图像")
+            # 通知 MainWindow 加载数据
             self.dataset_loaded.emit(files, path)
+            self.show_message_signal.emit('success', '图像导入成功', f"已加载 {len(files)} 张图像")
 
-            # 发送成功信号
-            self.show_message_signal.emit(
-                'success',
-                '图像导入成功',
-                f"已加载 {len(files)} 张图像"
-            )
-
-            # 更新状态并检查是否自动折叠
-            self._has_images = True
-            self._check_auto_collapse()
+            # 同时更新自己的 UI (虽然 MainWindow 可能会回调 update_file_list，但自己触发的可以直接更新)
+            self.update_file_list(files, path)
 
     def _select_label_path(self):
         """选择标注目录"""
@@ -198,31 +228,10 @@ class FilePanel(CardWidget):
         path = QFileDialog.getExistingDirectory(self, "选择标注目录")
         if path:
             self.label_path_set.emit(path)
-            # 如果还没加载图片，提示信息保留图片数量信息，只追加标注信息有点麻烦，简单提示即可
-            current_text = self.status_label.text()
-            dir_name = os.path.basename(path)
-            if "已加载" in current_text:
-                self.status_label.setText(f"{current_text}\n标注: {dir_name}")
-            else:
-                self.status_label.setText(f"标注目录: {dir_name}")
+            self.show_message_signal.emit('success', '标注路径设置成功', f"目录: {os.path.basename(path)}")
 
-            # 发送成功信号
-            self.show_message_signal.emit(
-                'success',
-                '标注路径设置成功',
-                f"目录: {dir_name}"
-            )
-
-            # 更新状态并检查是否自动折叠
-            self._has_labels = True
-            self._check_auto_collapse()
-
-    def _check_auto_collapse(self):
-        """如果图片和标注都已加载，自动折叠导入面板"""
-        if self._has_images and self._has_labels:
-            # 只有当前是展开状态才折叠，避免用户手动折叠后又被触发逻辑干扰
-            if self.import_card.expanded:
-                self.import_card.set_expanded(False)
+            # 更新自己的 UI
+            self.update_label_status(path)
 
     def _on_selection_changed(self, row: int):
         """列表选择变化"""
