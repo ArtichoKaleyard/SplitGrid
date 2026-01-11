@@ -2,6 +2,7 @@
 import sys
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt
+from qfluentwidgets import setTheme, Theme
 from ui.main_window import MainWindow
 
 
@@ -16,6 +17,7 @@ def main():
     app = QApplication(sys.argv)
 
     # 创建主窗口
+    setTheme(Theme.AUTO)
     window = MainWindow()
     window.show()
 

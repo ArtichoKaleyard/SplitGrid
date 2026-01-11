@@ -68,7 +68,7 @@ class MainWindow(FluentWindow):
         self._connect_signals()
 
         # 设置主题
-        setTheme(Theme.AUTO)
+        # setTheme(Theme.AUTO)  # 已经在 main.py 中设置过，这里不需要重复设置
 
         # =================== 启动时同步参数状态 ===================
         # 强制将 parameters.py 的默认值应用到 UI 组件（控制面板、工具栏等）
