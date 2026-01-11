@@ -23,9 +23,9 @@ class SplitParameters:
     max_block_count: int = 100
 
     # 功能开关
-    auto_recommend: bool = False
-    split_mode: str = "uniform"  # "uniform" 或 "wave_based"
-    enable_directional_enhancement: bool = False
+    auto_recommend: bool = True
+    split_mode: str = "wave_based"  # "uniform" 或 "wave_based"
+    enable_directional_enhancement: bool = True
     enable_equal_spacing_prior: bool = True
     force_invert: bool = False
 

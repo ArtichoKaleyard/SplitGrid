@@ -138,10 +138,11 @@ class BatchDialog(MessageBoxBase):
     批量处理主对话框
     """
     apply_requested = pyqtSignal(object, object, list)  # voted_params, split_results, enabled_indices
+    hide_and_adjust_requested = pyqtSignal(object, object, list)  # voted_params, split_results, enabled_indices
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.titleLabel = SubtitleLabel("批量智能分析", self)
+        # self.titleLabel = SubtitleLabel("批量智能分析", self)
         self.widget.setMinimumWidth(680)
         self.widget.setMinimumHeight(600)
 
@@ -152,6 +153,7 @@ class BatchDialog(MessageBoxBase):
         self.indices = []
         self.voted_params = None
         self.split_results = []
+        self.analysis_params = {} # 缓存参数
 
         self._init_ui()
 
@@ -160,6 +162,11 @@ class BatchDialog(MessageBoxBase):
         self.yesButton.hide()
         self.cancelButton.hide()
         self.buttonGroup.hide()
+
+        # 创建标题并加入布局
+        # 注意 parent 是 self.widget，不是 self
+        self.titleLabel = SubtitleLabel("批量智能分析", self.widget)
+        self.viewLayout.addWidget(self.titleLabel)
 
         # 主布局
         self.viewLayout.setSpacing(15)
@@ -221,11 +228,15 @@ class BatchDialog(MessageBoxBase):
         button_layout = QHBoxLayout()
         button_layout.setContentsMargins(0, 10, 0, 0)
 
-        self.cancel_btn = PushButton("关闭", self)
+        self.cancel_btn = PushButton("取消", self)
         self.cancel_btn.clicked.connect(self._on_cancel)
 
         self.start_btn = PrimaryPushButton(FluentIcon.PLAY, "开始分析", self)
         self.start_btn.clicked.connect(self._start_analysis)
+
+        self.hide_adjust_btn = PushButton(FluentIcon.EDIT, "隐藏并调整", self)
+        self.hide_adjust_btn.clicked.connect(self._on_hide_and_adjust)
+        self.hide_adjust_btn.hide()  # 初始隐藏
 
         self.apply_btn = PrimaryPushButton(FluentIcon.ACCEPT, "确认应用", self)
         self.apply_btn.clicked.connect(self._on_apply)
@@ -233,6 +244,7 @@ class BatchDialog(MessageBoxBase):
 
         button_layout.addWidget(self.cancel_btn)
         button_layout.addStretch(1)
+        button_layout.addWidget(self.hide_adjust_btn)
         button_layout.addWidget(self.start_btn)
         button_layout.addWidget(self.apply_btn)
 
@@ -257,6 +269,13 @@ class BatchDialog(MessageBoxBase):
 
         self.stats_title.setText(f"已选择 {len(polygons)} 个区块")
         self.stats_desc.setText("确认参数后开始批量处理")
+
+        # 重置按钮状态
+        self.start_btn.show()
+        self.start_btn.setEnabled(True)
+        self.apply_btn.hide()
+        self.hide_adjust_btn.hide()
+        self.stats_icon.setIcon(FluentIcon.SYNC)
 
     def _start_analysis(self):
         """开始分析流程"""
@@ -295,6 +314,7 @@ class BatchDialog(MessageBoxBase):
         self.indeterminate_bar.hide()
         self.start_btn.hide()
         self.apply_btn.show()
+        self.hide_adjust_btn.show()
         self.select_all_btn.setEnabled(True)
 
         self.voted_params = voted_params
@@ -339,7 +359,7 @@ class BatchDialog(MessageBoxBase):
         # 显示通知
         InfoBar.success(
             title="分析完毕",
-            content="请检查结果列表，取消勾选不满意的项目，然后点击应用。",
+            content="请检查结果，取消勾选不满意的项目。点击“确认应用”结束，或“隐藏并调整”在画布上查看。",
             parent=self,
             position=InfoBarPosition.TOP_RIGHT,
             duration=3000
@@ -359,16 +379,38 @@ class BatchDialog(MessageBoxBase):
         for c in self.item_cards:
             c.checkbox.setChecked(has_unchecked)
 
-    def _on_apply(self):
-        """点击应用"""
-        # 收集需要应用的索引
+    def _get_enabled_data(self):
+        """获取当前勾选的数据"""
         enabled_indices = []
         final_split_results = []
+
+        # 确保split_results已经生成
+        if not self.split_results:
+            return [], []
 
         for i, card in enumerate(self.item_cards):
             if card.checkbox.isChecked():
                 enabled_indices.append(card.index)
-                final_split_results.append(self.split_results[i])
+                if i < len(self.split_results):
+                    final_split_results.append(self.split_results[i])
+
+        return final_split_results, enabled_indices
+
+    def _on_hide_and_adjust(self):
+        """隐藏对话框并进入调整模式"""
+        final_split_results, enabled_indices = self._get_enabled_data()
+
+        if not enabled_indices:
+            InfoBar.warning("未选择", "请至少保留一个需要分割的区块", parent=self)
+            return
+
+        self.hide_and_adjust_requested.emit(self.voted_params, final_split_results, enabled_indices)
+        # 仅仅隐藏，不accept/reject，这样实例还保留着
+        self.hide()
+
+    def _on_apply(self):
+        """点击应用"""
+        final_split_results, enabled_indices = self._get_enabled_data()
 
         if not enabled_indices:
             InfoBar.warning("未选择", "请至少保留一个需要分割的区块", parent=self)
@@ -395,11 +437,29 @@ class BatchManager(QObject):
         self.main_window = main_window
         self.dialog = None
 
-        # 自动连接主窗口信号
-        if hasattr(main_window, 'control_panel'):
-            main_window.control_panel.batch_analyze_requested.connect(self.show_dialog)
+        # 调整模式状态
+        self.adjust_mode = False
+        self.adjust_voted_params = None
+        self.adjust_split_cache = {} # {index: polygons}
+
+        # 自动连接主窗口信号 (在MainWindow中连接)
 
     def show_dialog(self):
+        """显示批量处理对话框"""
+
+        # 1. 如果已经在调整模式，且对话框实例存在，则直接显示原对话框（"找回"功能）
+        if self.adjust_mode and self.dialog:
+            self.dialog.show()
+            self.dialog.activateWindow()
+            # 提示用户
+            InfoBar.info(
+                title="继续批量操作",
+                content="已恢复之前的批量分析会话。",
+                parent=self.dialog,
+                duration=2000
+            )
+            return
+
         state = self.main_window.state
 
         # 校验
@@ -431,7 +491,12 @@ class BatchManager(QObject):
             'max_workers': 4
         }
 
-        # 创建并显示对话框
+        # 创建新的对话框 (如果不存在或已关闭)
+        # 注意：这里我们重新创建，是为了确保数据是最新的
+        # 如果你想保留上次的分析结果，可以加逻辑判断，但通常重新选区后应该重置
+        if self.dialog:
+            self.dialog.deleteLater()
+
         self.dialog = BatchDialog(self.main_window)
 
         # 注入依赖
@@ -444,17 +509,173 @@ class BatchManager(QObject):
 
         # 连接回调
         self.dialog.apply_requested.connect(self._on_apply_batch)
+        self.dialog.hide_and_adjust_requested.connect(self._on_hide_and_adjust)
+        self.dialog.finished.connect(self._on_dialog_closed)
 
         self.dialog.exec()
 
+    def _on_dialog_closed(self, result):
+        """对话框完全关闭（Cancel或Apply后）时的清理"""
+        # 只有在非调整模式下才清理，如果是 _on_hide_and_adjust 触发的 hide() 不会走这里
+        if result != 0: # 0 是 Rejected? MessageBoxBase 的 result code 可能不同
+            pass
+
+    def _on_hide_and_adjust(self, voted_params, split_results, enabled_indices):
+        """进入调整模式"""
+        self.adjust_mode = True
+        self.adjust_voted_params = voted_params
+
+        # 将初始计算结果转为字典缓存，方便通过索引查找 {index: polygons}
+        self.adjust_split_cache = {}
+        for res, idx in zip(split_results, enabled_indices):
+            self.adjust_split_cache[idx] = res
+
+        # 设置UI视觉反馈：进入编辑模式
+        self.main_window.set_adjustment_mode_visuals(True)
+
+        # 触发一次预览更新
+        self.update_adjust_preview()
+
+        # 提示用户
+        InfoBar.info(
+            title="进入调整模式",
+            content="• 画布上 Shift+点击 可增删选区\n• 点击控制面板“应用”完成，或“取消”退出\n• 再次点击工具栏“批量分析”可找回详情窗口",
+            parent=self.main_window,
+            duration=6000,
+            position=InfoBarPosition.TOP_RIGHT
+        )
+
+        # 显示应用按钮（控制面板复用逻辑）
+        if hasattr(self.main_window.control_panel, 'show_batch_apply_button'):
+            self.main_window.control_panel.show_batch_apply_button()
+
+    def update_adjust_preview(self):
+        """根据当前选择动态更新批量预览"""
+        if not self.adjust_mode:
+            return
+
+        state = self.main_window.state
+        current_indices = state.selected_polygon_indices
+
+        if not current_indices:
+             # 如果全清空了，清除预览
+            self.main_window.canvas_view.set_batch_preview_non_interactive([], [])
+            return
+
+        all_preview_polygons = []
+
+        # 遍历当前选中的每一个索引
+        for idx in current_indices:
+            # 1. 如果缓存里有（之前对话框算过的），直接用缓存，速度快
+            if idx in self.adjust_split_cache:
+                all_preview_polygons.extend(self.adjust_split_cache[idx])
+
+            # 2. 如果是新选中的（缓存里没有），使用投票参数实时计算
+            elif 0 <= idx < len(state.current_labels["shapes"]):
+                poly = state.current_labels["shapes"][idx]
+                try:
+                    # 使用 batch_splitter 的统一参数分割方法
+                    new_split = self.main_window.batch_splitter.batch_split_with_uniform_params(
+                        [poly], # 传入单个
+                        rows=self.adjust_voted_params['rows'],
+                        cols=self.adjust_voted_params['cols'],
+                        gap=state.parameters.gap_percent / 100.0,
+                        split_mode=state.parameters.split_mode
+                    )
+                    # batch_split 返回的是 List[List[Dict]]，我们需要取第一个结果
+                    if new_split:
+                        res = new_split[0]
+                        all_preview_polygons.extend(res)
+                        # 加入缓存，防止重复计算
+                        self.adjust_split_cache[idx] = res
+                except Exception as e:
+                    print(f"Error splitting new selection {idx}: {e}")
+
+        # 更新 CanvasView (非交互模式，仅展示)
+        self.main_window.canvas_view.set_batch_preview_non_interactive(all_preview_polygons, current_indices)
+
+    def apply_adjusted_selection(self):
+        """应用调整后的选择 (由控制面板Apply按钮触发)"""
+        if not self.adjust_mode:
+            return
+
+        state = self.main_window.state
+        current_selection = state.selected_polygon_indices
+
+        if not current_selection:
+            InfoBar.warning("未选择", "请至少选择一个区块", parent=self.main_window)
+            return
+
+        # 重新生成最终的分割结果列表 (对应 indices 顺序)
+        final_split_results_list = []
+
+        # 同样利用缓存或重算
+        for idx in current_selection:
+            if idx in self.adjust_split_cache:
+                final_split_results_list.append(self.adjust_split_cache[idx])
+            else:
+                 # 重新计算
+                poly = state.current_labels["shapes"][idx]
+                res = self.main_window.batch_splitter.batch_split_with_uniform_params(
+                    [poly],
+                    rows=self.adjust_voted_params['rows'],
+                    cols=self.adjust_voted_params['cols'],
+                    gap=state.parameters.gap_percent / 100.0,
+                    split_mode=state.parameters.split_mode
+                )[0]
+                final_split_results_list.append(res)
+
+        # 应用分割
+        self._apply_batch_split_internal(
+            self.adjust_voted_params,
+            final_split_results_list, # 注意这里是 List[List[Poly]]
+            current_selection
+        )
+
+        # 成功后退出调整模式
+        self.exit_adjust_mode()
+
+    def exit_adjust_mode(self):
+        """退出调整模式 (由控制面板Cancel按钮触发)"""
+        self.adjust_mode = False
+        self.adjust_voted_params = None
+        self.adjust_split_cache = {}
+
+        # 移除视觉反馈
+        self.main_window.set_adjustment_mode_visuals(False)
+
+        # 清除预览
+        self.main_window.canvas_view.set_batch_preview([], [])
+
+        # 强制清除一次选区，避免状态残留
+        self.main_window.state.clear_selection()
+
+        # 隐藏应用按钮
+        if hasattr(self.main_window.control_panel, 'hide_batch_apply_button'):
+            self.main_window.control_panel.hide_batch_apply_button()
+
+        # 关闭保留的对话框
+        if self.dialog:
+            self.dialog.close()
+            self.dialog = None
+
+        InfoBar.info("模式退出", "已退出批量调整模式", parent=self.main_window, duration=2000)
+
     def _on_apply_batch(self, voted_params, split_results, enabled_indices):
-        """应用逻辑"""
+        """应用逻辑 (由Dialog Apply触发)"""
+        self._apply_batch_split_internal(voted_params, split_results, enabled_indices)
+        # 不需要手动 exit_adjust_mode，因为 Dialog accept 后会自动关闭，但要清理 adjust 状态
+        self.adjust_mode = False
+        self.main_window.set_adjustment_mode_visuals(False)
+
+    def _apply_batch_split_internal(self, voted_params, split_results, enabled_indices):
+        """内部应用逻辑"""
         state = self.main_window.state
 
         # 1. 记录历史
         state.push_history()
 
-        # 2. 更新全局参数 (可选)
+        # 2. 更新全局参数
         state.update_parameters(rows=voted_params['rows'], cols=voted_params['cols'])
 
         # 3. 执行替换 (关键：按索引倒序删除，防止索引偏移)
@@ -470,7 +691,8 @@ class BatchManager(QObject):
 
         # 删除旧的
         for idx in indices_to_process:
-            state.current_labels["shapes"].pop(idx)
+            if idx < len(state.current_labels["shapes"]):
+                state.current_labels["shapes"].pop(idx)
 
         # 添加新的
         state.current_labels["shapes"].extend(new_polygons)

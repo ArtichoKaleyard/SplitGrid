@@ -233,7 +233,10 @@ class AppState(QObject):
             'labels': self._current_labels,
             'selected_idx': self._selected_polygon_idx
         }
-        self.history.push(current_state)
+
+        # 这里不能使用 push()，因为 push() 会清空 redo_stack
+        # 使用新增的 save_current_to_undo 方法
+        self.history.save_current_to_undo(current_state)
 
         # 恢复下一状态
         next_state = self.history.redo()

@@ -47,7 +47,7 @@ class MinimapWidget(QWidget):
 
         # 闲置计时器
         self.idle_timer = QTimer(self)
-        self.idle_timer.setInterval(800) # 800ms 无操作后变淡
+        self.idle_timer.setInterval(2000) # 2000ms 无操作后变淡
         self.idle_timer.setSingleShot(True)
         self.idle_timer.timeout.connect(self.fade_out)
 
@@ -116,7 +116,7 @@ class MinimapWidget(QWidget):
 
         self.anim.stop()
         self.anim.setStartValue(self.opacity_effect.opacity())
-        self.anim.setEndValue(0.2) # 闲置时很淡
+        self.anim.setEndValue(0.5) # 闲置时很淡
         self.anim.start()
 
     # ===== 事件处理 =====
@@ -242,6 +242,9 @@ class CanvasView(QGraphicsView):
         self.selection_start: Optional[QPointF] = None
         self.selection_mode: str = 'none'
 
+        # 非交互预览模式（用于批量调整）
+        self.non_interactive_preview_mode = False
+
         # ===== 初始化总览图 (Minimap) =====
         self.minimap = MinimapWidget(self)
         self.minimap.move(20, 20) # 初始位置，会被 resizeEvent 覆盖
@@ -333,12 +336,21 @@ class CanvasView(QGraphicsView):
     def set_preview_polygons(self, polygons: List[Dict]):
         """设置预览多边形（单选模式）"""
         self.preview_polygons = polygons
+        self.non_interactive_preview_mode = False
         self._redraw_previews()
 
     def set_batch_preview(self, results: List[List[Dict]], indices: List[int]):
         """设置批量预览"""
         self.batch_preview_results = results
         self.batch_preview_indices = indices
+        self.non_interactive_preview_mode = False
+        self._redraw_previews()
+
+    def set_batch_preview_non_interactive(self, preview_polygons: List[Dict], indices: List[int]):
+        """设置批量预览（非交互模式 - 用于调整）"""
+        self.batch_preview_results = [preview_polygons]
+        self.batch_preview_indices = indices
+        self.non_interactive_preview_mode = True
         self._redraw_previews()
 
     def _redraw_polygons(self):
@@ -393,12 +405,17 @@ class CanvasView(QGraphicsView):
                 pen = QPen(QColor(255, 165, 0), 2)
                 self.preview_items.append(self.scene.addPolygon(polygon, pen))
 
+        # 批量预览
         if self.batch_preview_results:
             for result in self.batch_preview_results:
                 for poly in result:
                     points = poly["points"]
                     polygon = QPolygonF([QPointF(p[0], p[1]) for p in points])
-                    pen = QPen(QColor(156, 39, 176), 2)
+                    # 非交互模式使用半透明紫色，表示预览
+                    if self.non_interactive_preview_mode:
+                        pen = QPen(QColor(156, 39, 176, 150), 1, Qt.PenStyle.DashLine)
+                    else:
+                        pen = QPen(QColor(156, 39, 176), 2)
                     self.preview_items.append(self.scene.addPolygon(polygon, pen))
 
     def wheelEvent(self, event):
@@ -459,14 +476,29 @@ class CanvasView(QGraphicsView):
         is_left_btn = event.button() == Qt.MouseButton.LeftButton
         is_right_btn = event.button() == Qt.MouseButton.RightButton
 
-        # 获取点击位置的项
+        # 点击检测逻辑：支持穿透预览层
         scene_pos = self.mapToScene(event.pos())
-        item = self.scene.itemAt(scene_pos, self.transform())
+
+        # 获取点击位置的所有 item (按堆叠顺序从上到下)
+        items_at_pos = self.scene.items(scene_pos, Qt.ItemSelectionMode.IntersectsItemShape, Qt.SortOrder.DescendingOrder, self.transform())
+
+        target_polygon_item = None
+
+        for item in items_at_pos:
+            # 如果是预览层 (非交互模式下应忽略，交互模式下如果不需要特定操作也忽略以选中底层)
+            # 这里简单处理：只要是 polygon_items 列表中的，就是我们要的目标
+            if item in self.polygon_items:
+                target_polygon_item = item
+                break
+            # 注意：这里我们跳过了 preview_items，实现了"点击穿透"
+
+        # 使用找到的目标 item
+        item = target_polygon_item
 
         # =========================================================
-        # 优先级 1: 如果点击的是多边形，优先处理点击交互 (点选/反选)
+        # 优先级 1: 如果点击的是多边形，优先处理点击交互
         # =========================================================
-        if is_left_btn and item and item in self.polygon_items:
+        if is_left_btn and item:
             idx = item.data(0)
 
             # 1. Ctrl + Shift + Click = 强制添加

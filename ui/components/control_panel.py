@@ -381,12 +381,56 @@ class ControlPanel(ScrollArea):
         self.parameter_changed.emit('split_mode', mode)
 
     def update_parameters(self, params):
-        """更新参数显示"""
-        self.rows_spin.setValue(params.rows)
-        self.cols_spin.setValue(params.cols)
-        self.gap_spin.setValue(params.gap_percent)
-        self.sensitivity_h_slider.setValue(int(params.sensitivity_h * 100))
-        self.sensitivity_v_slider.setValue(int(params.sensitivity_v * 100))
+            """更新参数显示 (同步所有控件状态)"""
+            # 批量屏蔽信号，防止在更新 UI 时触发不必要的逻辑回调
+            widgets = [
+                self.rows_spin, self.cols_spin, self.gap_spin,
+                self.mode_combo, self.auto_recommend_switch,
+                self.contrast_spin, self.sensitivity_h_slider, self.sensitivity_v_slider,
+                self.border_margin_spin, self.min_blocks_spin, self.max_blocks_spin,
+                self.directional_switch, self.spacing_switch, self.invert_switch,
+                self.line_thickness_spin
+            ]
+
+            for w in widgets:
+                w.blockSignals(True)
+
+            try:
+                # === 1. 基础参数 ===
+                self.rows_spin.setValue(params.rows)
+                self.cols_spin.setValue(params.cols)
+                self.gap_spin.setValue(params.gap_percent)
+
+                # === 2. 模式选择 (修正面板显示不对的问题) ===
+                # 将内部的英文 key 转换为 ComboBox 的中文显示
+                target_mode_text = "智能分割" if params.split_mode == "wave_based" else "均匀分割"
+                self.mode_combo.setCurrentText(target_mode_text)
+
+                self.auto_recommend_switch.setChecked(params.auto_recommend)
+
+                # === 3. 智能分析参数 ===
+                self.contrast_spin.setValue(params.contrast_factor)
+                self.sensitivity_h_slider.setValue(int(params.sensitivity_h * 100))
+                self.sensitivity_v_slider.setValue(int(params.sensitivity_v * 100))
+                # 同时更新滑块旁边的数字标签
+                self.h_sens_label.setText(f"{params.sensitivity_h:.2f}")
+                self.v_sens_label.setText(f"{params.sensitivity_v:.2f}")
+
+                # === 4. 高级参数 ===
+                self.border_margin_spin.setValue(params.border_margin)
+                self.min_blocks_spin.setValue(params.min_block_count)
+                self.max_blocks_spin.setValue(params.max_block_count)
+
+                self.directional_switch.setChecked(params.enable_directional_enhancement)
+                self.spacing_switch.setChecked(params.enable_equal_spacing_prior)
+                self.invert_switch.setChecked(params.force_invert)
+
+                self.line_thickness_spin.setValue(params.line_thickness)
+
+            finally:
+                # 恢复信号连接
+                for w in widgets:
+                    w.blockSignals(False)
 
     def update_batch_status(self, text: str):
         """更新批量状态显示"""

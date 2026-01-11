@@ -1,7 +1,7 @@
 # ui/main_window.py
 from PyQt6.QtWidgets import QWidget, QFrame, QMainWindow, QVBoxLayout, QSplitter, QStatusBar, QLabel, QHBoxLayout
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QEvent
-from PyQt6.QtGui import QKeySequence, QShortcut, QAction
+from PyQt6.QtGui import QKeySequence, QShortcut, QAction, QColor
 from qfluentwidgets import (FluentWindow, NavigationItemPosition, FluentIcon,
                             TransparentPushButton, setTheme, Theme, isDarkTheme, MessageBox,
                             TransparentToolButton, RoundMenu,  StateToolTip, Action, ToolTipFilter, ToolTipPosition,
@@ -52,13 +52,21 @@ class MainWindow(FluentWindow):
         self._init_toolbar()
         self._init_status_bar()
         self._init_shortcuts()
-        self._connect_signals()
 
         # =================== 初始化批量管理器 ===================
+        # 必须在 _connect_signals 之前初始化
         self.batch_manager = BatchManager(self)
+
+        self._connect_signals()
 
         # 设置主题
         setTheme(Theme.AUTO)
+
+        # =================== 启动时同步参数状态 ===================
+        # 强制将 parameters.py 的默认值应用到 UI 组件（控制面板、工具栏等）
+        # 否则 UI 会显示控件默认状态（通常是 False/Uniform），导致配置无效
+        self._update_ui_from_state()
+
 
     def _init_navigation(self):
         """初始化导航栏（左侧）"""
@@ -232,6 +240,11 @@ class MainWindow(FluentWindow):
         self.status_label = QLabel("就绪")
         self.status_label.setStyleSheet("color: #606060; font-size: 12px;")
 
+        # 调整模式指示器 (初始隐藏)
+        self.adjust_mode_label = QLabel("正在批量调整模式")
+        self.adjust_mode_label.setStyleSheet("color: #C42B1C; font-weight: bold; font-size: 12px;")
+        self.adjust_mode_label.hide()
+
         # 参数信息
         self.params_label = QLabel("参数: 默认")
         self.params_label.setStyleSheet("color: #606060; font-size: 12px;")
@@ -239,7 +252,12 @@ class MainWindow(FluentWindow):
         # 文件信息
         self.file_info_label = QLabel("未加载文件")
         self.file_info_label.setStyleSheet("color: #606060; font-size: 11px;")
+
+        status_layout.addWidget(self.adjust_mode_label) # 放在最前最显眼
         status_layout.addWidget(self.file_info_label)
+        status_layout.addStretch(1) # 弹簧
+        status_layout.addWidget(self.status_label)
+        status_layout.addWidget(self.params_label)
 
         # 添加到主页底部
         main_layout = self.homeInterface.layout()
@@ -260,7 +278,8 @@ class MainWindow(FluentWindow):
         # 编辑操作快捷键
         QShortcut(QKeySequence("Ctrl+Z"), self, self.undo_action)
         QShortcut(QKeySequence("Ctrl+Y"), self, self.redo_action)
-        QShortcut(QKeySequence("Return"), self, self.apply_split)
+        # 将回车键逻辑修改为兼容普通分割和批量应用
+        QShortcut(QKeySequence("Return"), self, self._on_enter_pressed)
 
         # 选择快捷键
         QShortcut(QKeySequence("Ctrl+A"), self, self.control_panel.select_all_requested.emit)
@@ -268,9 +287,7 @@ class MainWindow(FluentWindow):
 
         # 视图快捷键
         QShortcut(QKeySequence("R"), self, self.canvas_view.fit_to_window)
-
-        # 调试快捷键
-        QShortcut(QKeySequence("D"), self, lambda: self.debug_btn.click()) # 触发按钮点击，保持同步
+        QShortcut(QKeySequence("D"), self, lambda: self.debug_btn.click())
 
     def _connect_signals(self):
         """连接所有信号槽"""
@@ -297,15 +314,68 @@ class MainWindow(FluentWindow):
         # ===== 控制面板信号 =====
         self.control_panel.parameter_changed.connect(self.on_control_parameter_changed)
         self.control_panel.recommend_requested.connect(self.recommend_parameters)
-        self.control_panel.apply_split_requested.connect(self.apply_split)
-        # self.control_panel.batch_analyze_requested.connect(self.batch_analyze)
-        # self.control_panel.batch_apply_requested.connect(self.apply_batch_split)
-        # self.control_panel.batch_cancel_requested.connect(self._cancel_batch_operation)
+
+        # 关键路由逻辑：根据当前是否为调整模式，将信号发往不同目标
+        self.control_panel.apply_split_requested.connect(self._handle_apply_request)
+        self.control_panel.batch_analyze_requested.connect(self.batch_manager.show_dialog)
+        self.control_panel.batch_apply_requested.connect(self.batch_manager.apply_adjusted_selection)
+        self.control_panel.batch_cancel_requested.connect(self.batch_manager.exit_adjust_mode)
+
         self.control_panel.select_all_requested.connect(self._select_all_polygons)
         self.control_panel.clear_selection_requested.connect(self._clear_selection)
 
         # ===== 调试面板信号 =====
         self.debug_panel.threshold_clicked.connect(self.on_debug_threshold_set)
+
+    def _update_ui_from_state(self):
+        """启动时根据 State 初始化 UI 控件状态"""
+        # 1. 同步控制面板 (模式、灵敏度、自动推荐等)
+        self.control_panel.update_parameters(self.state.parameters)
+
+        # 2. 同步工具栏按钮 (例如强制翻转)
+        if hasattr(self, 'invert_btn'):
+            self.invert_btn.setChecked(self.state.parameters.force_invert)
+
+        # 3. 更新状态栏文本
+        self._update_status_bar()
+
+    def _handle_apply_request(self):
+        """处理通用的'应用'请求 (来自Enter键或面板按钮)"""
+        if self.batch_manager.adjust_mode:
+            self.batch_manager.apply_adjusted_selection()
+        else:
+            self.apply_split()
+
+    def _on_enter_pressed(self):
+        """回车键处理"""
+        if self.batch_manager.adjust_mode:
+            self.batch_manager.apply_adjusted_selection()
+        else:
+            self.apply_split()
+
+    # ==================== 视觉状态管理 ====================
+    def set_adjustment_mode_visuals(self, active: bool):
+        """设置调整模式的视觉状态"""
+        if active:
+            # 给画布视图添加明显的红色边框，提示正在编辑中
+            self.canvas_view.setStyleSheet("""
+                QGraphicsView {
+                    border: 3px solid #C42B1C;
+                    border-radius: 4px;
+                }
+            """)
+            self.adjust_mode_label.show()
+            self.status_label.setText("提示：点击 '批量分析' 按钮可找回调整窗口")
+
+            # 禁用部分不兼容的控件
+            self.file_panel.setEnabled(False)
+        else:
+            # 恢复默认样式
+            self.canvas_view.setStyleSheet("QGraphicsView { border: none; }")
+            self.adjust_mode_label.hide()
+            self.status_label.setText("就绪")
+
+            self.file_panel.setEnabled(True)
 
     # ==================== 事件过滤器 (监听子窗口事件) ====================
     def eventFilter(self, obj, event):
@@ -372,17 +442,34 @@ class MainWindow(FluentWindow):
             if self.invert_btn.isChecked() != params.force_invert:
                 self.invert_btn.setChecked(params.force_invert)
 
-        self.update_preview()
+        # 调整模式下的参数变化由 batch_manager 独立处理
+        if not self.batch_manager.adjust_mode:
+            self.update_preview()
+
         self._update_status_bar()
 
     def on_selection_changed(self, idx: int):
         """选择变化时"""
         self.canvas_view.set_selected_polygon(idx)
 
+        # 如果处于批量调整模式，委托给 batch_manager 处理
+        if self.batch_manager.adjust_mode:
+            self.batch_manager.update_adjust_preview()
+            return
+
         if idx != -1 and self.state.parameters.auto_recommend:
             self.recommend_parameters()
         else:
             self.update_preview()
+
+    def on_batch_selection_changed(self, indices: List[int]):
+        """批量选择变化"""
+        self.state.set_batch_selection(indices)
+        self._update_batch_status()
+
+        # 批量调整模式下，选择改变需要实时刷新预览
+        if self.batch_manager.adjust_mode:
+            self.batch_manager.update_adjust_preview()
 
     def on_history_changed(self, can_undo: bool, can_redo: bool):
         """历史状态变化时更新按钮"""
@@ -412,20 +499,22 @@ class MainWindow(FluentWindow):
     def load_image_by_index(self, idx: int):
         """按索引加载图像"""
         if 0 <= idx < len(self.image_files):
+            # 如果在调整模式，强制退出，避免数据不一致
+            if self.batch_manager.adjust_mode:
+                self.batch_manager.exit_adjust_mode()
+
             self.current_image_idx = idx
             self.load_current_image()
 
     def _prev_image(self):
         """上一张图像"""
         if self.current_image_idx > 0:
-            self.current_image_idx -= 1
-            self.load_current_image()
+            self.load_image_by_index(self.current_image_idx - 1)
 
     def _next_image(self):
         """下一张图像"""
         if self.current_image_idx < len(self.image_files) - 1:
-            self.current_image_idx += 1
-            self.load_current_image()
+            self.load_image_by_index(self.current_image_idx + 1)
 
     def load_current_image(self):
         """加载当前图像"""
@@ -486,11 +575,6 @@ class MainWindow(FluentWindow):
         """多边形点击"""
         self.state.set_selected_polygon(idx)
 
-    def on_batch_selection_changed(self, indices: List[int]):
-        """批量选择变化"""
-        self.state.set_batch_selection(indices)
-        self._update_batch_status()
-
     def _select_all_polygons(self):
         """全选所有多边形"""
         if not self.state.current_labels:
@@ -504,9 +588,19 @@ class MainWindow(FluentWindow):
 
     def _clear_selection(self):
         """清除选择"""
+        # 如果在调整模式，Esc键也是一种退出方式
+        if self.batch_manager.adjust_mode:
+            self.batch_manager.exit_adjust_mode()
+            return
+
         self.state.clear_selection()
         self.canvas_view.set_selected_polygon(-1)
         self.canvas_view.set_batch_selection([])
+
+        # 显式清除预览
+        self.canvas_view.set_preview_polygons([])
+        self.canvas_view.set_batch_preview([], [])
+
         self._update_batch_status()
 
     def _update_batch_status(self):
@@ -566,7 +660,10 @@ class MainWindow(FluentWindow):
 
     def update_preview(self):
         """更新预览"""
+        # 如果没有选中项，必须清除预览
         if self.state.selected_polygon_idx == -1:
+            self.state.set_preview_polygons([])
+            self.canvas_view.set_preview_polygons([])
             return
 
         polygon = self.state.current_labels["shapes"][self.state.selected_polygon_idx]
@@ -588,7 +685,7 @@ class MainWindow(FluentWindow):
         self.canvas_view.set_preview_polygons(preview_polygons)
 
     def apply_split(self):
-        """应用分割"""
+        """应用单次分割"""
         if not self.state.preview_polygons:
             return
 
@@ -608,92 +705,6 @@ class MainWindow(FluentWindow):
         # 重置状态
         self.state.clear_selection()
         self.state.set_labels(self.state.current_labels)
-
-    # ==================== 槽函数：批量操作 ====================
-
-    def batch_analyze(self):
-        """批量分析"""
-        if not self.state.selected_polygon_indices:
-            MessageBox("提示", "请至少选择1个区块", self).exec()
-            return
-
-        # 获取选中的多边形
-        selected_polygons = [
-            self.state.current_labels["shapes"][i]
-            for i in self.state.selected_polygon_indices
-        ]
-
-        params = self.state.parameters
-
-        # 并行分析
-        voted_params, analysis_results = self.batch_splitter.parallel_analyze(
-            self.state.current_image,
-            selected_polygons,
-            contrast_factor=params.contrast_factor,
-            min_blocks=params.min_block_count,
-            max_blocks=params.max_block_count,
-            sensitivity_h=params.sensitivity_h,
-            sensitivity_v=params.sensitivity_v,
-            border_margin=params.border_margin,
-            split_mode=params.split_mode,
-            enable_directional_enhancement=params.enable_directional_enhancement,
-            use_equal_spacing_prior=params.enable_equal_spacing_prior,
-            force_invert=params.force_invert,
-            max_workers=self.control_panel.max_workers_spin.value()
-        )
-
-        # 更新参数
-        self.state.update_parameters(rows=voted_params['rows'], cols=voted_params['cols'])
-
-        # 生成批量预览
-        batch_results = self.batch_splitter.batch_split_with_uniform_params(
-            selected_polygons,
-            rows=voted_params['rows'],
-            cols=voted_params['cols'],
-            gap=params.gap_percent / 100.0,
-            split_mode=params.split_mode
-        )
-
-        self.state.set_batch_preview(batch_results)
-        self.canvas_view.set_batch_preview(batch_results, self.state.selected_polygon_indices)
-
-    def apply_batch_split(self):
-        """应用批量分割"""
-        if not self.state.batch_preview_results:
-            return
-
-        # 记录历史
-        self.state.push_history()
-
-        # 排除的索引
-        excluded = self.state.excluded_indices
-
-        # 收集新多边形
-        all_new_polygons = []
-        for i, idx in enumerate(self.state.selected_polygon_indices):
-            if idx not in excluded:
-                all_new_polygons.extend(self.state.batch_preview_results[i])
-
-        # 删除旧多边形（倒序）
-        for idx in sorted(self.state.selected_polygon_indices, reverse=True):
-            if idx not in excluded:
-                self.state.current_labels["shapes"].pop(idx)
-
-        # 添加新多边形
-        self.state.current_labels["shapes"].extend(all_new_polygons)
-
-        # 保存
-        self.save_current_labels()
-
-        # 重置
-        self.state.clear_selection()
-        self.state.set_labels(self.state.current_labels)
-
-    def _cancel_batch_operation(self):
-        """取消批量操作"""
-        self.state.clear_selection()
-        self.canvas_view.set_batch_preview([], [])
-        self.status_label.setText("已取消批量操作")
 
     # ==================== 槽函数：历史操作 ====================
 
