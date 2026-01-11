@@ -288,7 +288,7 @@ class HomeInterface(QWidget):
         # 步骤列表 (带英文装饰)
         steps = [
             ("STEP 01", "导入数据集"),
-            ("STEP 02", "自动检测/关联标注"),
+            ("STEP 02", "自动检测 / 关联标注"),
             ("STEP 03", "进入工作区")
         ]
 
@@ -414,7 +414,7 @@ class HomeInterface(QWidget):
         content_layout.addStretch(2)
 
         # ===== 底部版权 =====
-        footer = BodyLabel("Designed for High-Precision Array Annotation | v3.0 Alpha", self)
+        footer = BodyLabel("Designed for High-Precision Array Annotation | v3.0 Beta", self)
         footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         footer.setStyleSheet("color: rgba(128, 128, 128, 0.4); font-size: 11px; margin-bottom: 10px;")
         content_layout.addWidget(footer)

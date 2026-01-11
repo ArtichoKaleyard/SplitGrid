@@ -23,6 +23,7 @@ from ui.components.debug_panel import DebugPanel
 from ui.dialogs.batch_manager import BatchManager
 from ui.home_interface import HomeInterface
 from ui.split_interface import SplitInterface
+from ui.help_interface import HelpInterface
 
 
 class MainWindow(FluentWindow):
@@ -96,6 +97,15 @@ class MainWindow(FluentWindow):
             NavigationItemPosition.TOP
         )
 
+        # 帮助页
+        self.helpInterface = HelpInterface(self)
+        self.addSubInterface(
+            self.helpInterface,
+            FluentIcon.HELP,     # 使用问号图标
+            '使用帮助',           # 侧边栏显示的文字
+            NavigationItemPosition.BOTTOM
+        )
+
         # 设置页
         self.settingInterface = QWidget()
         self.settingInterface.setObjectName("settingInterface")
@@ -119,6 +129,10 @@ class MainWindow(FluentWindow):
         # 如果在界面未显示时加载了图片，fitInView 会失效
         # 这里使用延时 100ms 等待布局刷新，然后强制适应窗口
         QTimer.singleShot(100, self.canvas_view.fit_to_window)
+
+    def _navigate_to_help(self):
+        """跳转到帮助页面"""
+        self.switchTo(self.helpInterface)
 
     def _init_debug_window(self):
         """初始化调试窗口（独立窗口）"""
@@ -798,14 +812,25 @@ class MainWindow(FluentWindow):
 • 滚轮 - 缩放图像
 • 右键拖拽 - 平移图像
         """
-        MessageBox("快捷键帮助", help_text.strip(), self).exec()
+        # 创建弹窗但不立即执行
+        w = MessageBox("快捷键快速预览", help_text.strip(), self)
+
+        # 修改按钮文本
+        w.yesButton.setText("确定")
+        w.cancelButton.setText("查看完整文档")
+
+        # 连接跳转信号
+        # 点击"查看完整文档"时，先关闭弹窗(MessageBox默认行为)，然后执行跳转
+        w.cancelButton.clicked.connect(self._navigate_to_help)
+
+        w.exec()
 
     def _show_about(self):
         """显示关于信息"""
         about_text = """
 阵列分割标注工具 - Fluent Edition
 
-版本: 3.0-alpha
+版本: 3.0-beta
 基于: PyQt6 + PyQt-Fluent-Widgets
 
 主要特性：
@@ -818,4 +843,13 @@ class MainWindow(FluentWindow):
 
 开发团队版权所有
         """
-        MessageBox("关于", about_text.strip(), self).exec()
+        w = MessageBox("关于", about_text.strip(), self)
+
+        # 修改按钮文本
+        w.yesButton.setText("关闭")
+        w.cancelButton.setText("更多帮助")
+
+        # 连接跳转信号
+        w.cancelButton.clicked.connect(self._navigate_to_help)
+
+        w.exec()
