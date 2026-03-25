@@ -414,7 +414,7 @@ class HomeInterface(QWidget):
         content_layout.addStretch(2)
 
         # ===== 底部版权 =====
-        footer = BodyLabel("Designed for High-Precision Array Annotation | v3.0 Beta", self)
+        footer = BodyLabel("Designed for High-Precision Array Annotation | v1.0.0 Release", self)
         footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         footer.setStyleSheet("color: rgba(128, 128, 128, 0.4); font-size: 11px; margin-bottom: 10px;")
         content_layout.addWidget(footer)

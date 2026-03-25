@@ -31,7 +31,7 @@ class MainWindow(FluentWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("阵列分割标注工具 - Fluent Edition")
+        self.setWindowTitle("SplitGrid智能阵列视觉分割与标注系统")
         self.resize(1600, 900)
 
         # ==================== 初始化核心组件 ====================
@@ -828,9 +828,9 @@ class MainWindow(FluentWindow):
     def _show_about(self):
         """显示关于信息"""
         about_text = """
-阵列分割标注工具 - Fluent Edition
+SplitGrid智能阵列视觉分割与标注系统
 
-版本: 3.0-beta
+版本: 1.0.0 Release
 基于: PyQt6 + PyQt-Fluent-Widgets
 
 主要特性：
@@ -841,7 +841,7 @@ class MainWindow(FluentWindow):
 • 步骤级撤回/重做
 • 调试模式支持
 
-开发团队版权所有
+ArtichoKaleyard版权所有
         """
         w = MessageBox("关于", about_text.strip(), self)
 

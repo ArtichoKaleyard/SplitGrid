@@ -1,15 +1,15 @@
-# SplitGrid 3.0 - Intelligent Array Visual Splitting System
+# SplitGrid v1.0.0 Release - Intelligent Array Visual Splitting System
 
 <div align="center">
 
-![SplitGrid Logo](https://img.shields.io/badge/SplitGrid-v3.0_Fluent-blue?style=for-the-badge&logo=python)
-![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python)
+![SplitGrid Logo](https://img.shields.io/badge/SplitGrid-v1.0.0_Release-blue?style=for-the-badge&logo=python)
+![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python)
 ![PyQt6](https://img.shields.io/badge/GUI-PyQt6%20%2B%20Fluent-41CD52?style=for-the-badge&logo=qt)
 ![License](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)
 
 **智能阵列视觉分割与标注系统 | Fluent Edition**
 
-[包含特性] • [安装指南] • [使用手册] • [算法原理] • [开发文档]
+[核心特性](#features) • [安装与环境](#installation) • [操作指南](#usage) • [技术细节](#technical-details) • [软件著作权说明](#copyright) • [贡献与许可](#license)
 
 </div>
 
@@ -17,23 +17,24 @@
 
 ## 📖 项目简介 (Introduction)
 
-**SplitGrid v3.0** 是一款专为高精度阵列标注设计的智能视觉分割工具。针对光伏面板、建筑窗户、货架商品等密集排列对象的标注场景，SplitGrid 从底层重构了核心算法与交互界面。
+**SplitGrid v1.0.0 Release** 是一款专为高精度阵列标注设计的智能视觉分割工具。针对光伏面板、建筑窗户、货架商品等密集排列对象的标注场景，SplitGrid 从底层重构了核心算法与交互界面。
 
-版本 **3.0 Fluent Edition** 采用了最新的 Windows 11 Fluent Design 设计语言，集成了**波形投影分析**、**透视矫正**、**Sobel定向梯度增强**以及**批量投票机制**，将繁琐的手动分割工作转化为“一键智能分析”，大幅提升数据标注效率。
+版本 **1.0.0 Release / Fluent Edition** 采用 Windows 11 Fluent Design 风格界面，集成**波形投影分析**、**透视矫正**、**Sobel 定向梯度增强**以及**批量投票机制**，用于提升阵列类目标的标注与分割效率。
 
 ![app.png](docs/app.png)
 
-> **当前状态**: v3.0 Release (Stable) - 基于 PyQt6 与 Fluent Widgets 全新重构
+> **当前状态**: v1.0.0 Release (Stable) - 基于 PyQt6 与 Fluent Widgets 全新重构
 
 ---
 
+<a id="features"></a>
 ## ✨ 核心特性 (Key Features)
 
 ### 🎨 极致交互体验 (Fluent UX)
 *   **沉浸式界面**: 全新设计的 Home 界面与工作区，支持云母特效(Mica)与亚克力效果。
 *   **深色/浅色模式**: 完美适配系统主题，提供舒适的视觉体验。
-*   **实时交互预览**: 参数调整毫秒级响应，Canvas 画布支持平滑缩放与鹰眼(Minimap)导航。
-*   **全栈历史记录**: 支持无限级的撤销(Undo)与重做(Redo)，操作无忧。
+*   **实时交互预览**: 支持参数调整后的实时预览，Canvas 画布支持平滑缩放与鹰眼(Minimap)导航。
+*   **历史记录管理**: 支持多级撤销(Undo)与重做(Redo)。
 
 ### 🧠 智能核心算法 (Algorithm Core)
 *   **智能波峰分割 (Wave-Split)**: 基于图像像素投影分析，自动识别物体间隔，无需手动划线。
@@ -52,24 +53,25 @@
 
 ---
 
+<a id="installation"></a>
 ## 🛠️ 安装与环境 (Installation)
 
-本项目基于 Python 开发，推荐使用 `uv` 或 `pip` 管理依赖。
+本项目基于 Python 开发，默认使用原生 `uv` 管理依赖，同时保留 `pip` 兼容安装方式。
 
 ### 1. 环境要求
-*   Python 3.9+
+*   Python 3.12+
 *   Windows 10/11 (推荐以获得最佳 Fluent 效果)
 
 ### 2. 安装依赖
 
-您可以直接使用项目根目录下的依赖文件：
+项目依赖由 `pyproject.toml` 与 `uv.lock` 管理。如果需要使用 `pip`，可通过仓库内提供的 `requirements.txt` 进行兼容安装。
 
 ```bash
-# 使用 pip
-pip install -r requirements.txt
+# 默认：使用 uv
+uv sync
 
-# 或者使用 uv (推荐，速度更快)
-uv pip install -r requirements.txt
+# 兼容：使用 pip
+pip install -r requirements.txt
 ```
 
 核心依赖列表：
@@ -81,11 +83,16 @@ uv pip install -r requirements.txt
 ### 3. 启动应用
 
 ```bash
+# 默认：在 uv 环境中启动
+uv run python main.py
+
+# 兼容：在 pip / venv 环境中启动
 python main.py
 ```
 
 ---
 
+<a id="usage"></a>
 ## 🖱️ 操作指南 (User Guide)
 
 ### 快捷键 (Shortcuts)
@@ -136,7 +143,7 @@ SplitGrid/
 │   ├── batch_splitter.py   # 批量并行分析与参数投票逻辑
 │   └── polygon_splitter.py # 多边形几何切割与坐标逆变换
 ├── data/                   # 数据管理
-│   ├── app_state.py        # 全局状态管理 (单例模式)
+│   ├── app_state.py        # 全局共享状态管理
 │   ├── history_manager.py  # 撤销/重做栈管理
 │   └── parameters.py       # 分割参数数据类
 ├── ui/                     # 界面层 (PyQt6 + Fluent)
@@ -151,6 +158,7 @@ SplitGrid/
 
 ---
 
+<a id="technical-details"></a>
 ## 🔬 技术细节 (Technical Details)
 
 ### 1. 投影波形分析 (Projection Analysis)
@@ -161,7 +169,7 @@ SplitGrid 不依赖深度学习模型，而是使用经典的图像处理技术�
 *   **信号处理**: 使用 `scipy.signal.find_peaks` 结合动态 Prominence 阈值识别网格线位置。
 
 ### 2. 批量一致性引擎 (Batch Consistency)
-在处理无人机航拍的光伏阵列时，光照不均常导致自动参数跳变。SplitGrid v3.0 引入了 **BatchSplitter**：
+在处理无人机航拍的光伏阵列时，光照不均常导致自动参数跳变。SplitGrid v1.0.0 Release 引入了 **BatchSplitter**：
 *   **并发**: 使用 `ThreadPoolExecutor` 并行计算所有选中区块的特征。
 *   **投票**: 对所有区块推荐的 `(Rows, Cols)` 进行加权投票（置信度加权），选出该批次的“模范参数”。
 *   **应用**: 将模范参数回填至所有区块，确保阵列分割的整齐划一。
@@ -170,7 +178,8 @@ SplitGrid 不依赖深度学习模型，而是使用经典的图像处理技术�
 
 ## 📅 更新日志 (Changelog)
 
-### v3.0.0 (Release)
+### v1.0.0 (Release)
+- 更早的 Git 历史版本统一视为开发阶段版本，不再与正式 Release 口径混用。
 - **[Refactor]** 界面全面迁移至 `PyQt6-Fluent-Widgets`，移除旧版原生样式。
 - **[Feat]** 新增“批量调整模式”，支持非破坏性的参数预览与找回。
 - **[Feat]** 新增全局历史记录管理器 (HistoryManager)，支持多级撤回。
@@ -180,10 +189,32 @@ SplitGrid 不依赖深度学习模型，而是使用经典的图像处理技术�
 
 ---
 
+<a id="copyright"></a>
+## 📄 软件著作权说明
+
+本项目自 `v1.0.0 Release` 起采用正式发布版本序列，并与已登记的软件著作权版本保持一致。
+
+README 中使用的 `v1.0.0 Release` 对应软件著作权登记版本 `V1.0`。
+
+- 软件名称：`SplitGrid智能阵列视觉分割与标注系统`
+- 登记版本：`V1.0`
+- 登记号：`2026SR0480584`
+- 证书号：`软著登字第17694865号`
+- 登记日期：`2026年03月24日`
+
+Git 历史中的 `2.0`、`3.0-alpha` 等旧版本标识仅对应早期开发阶段，不属于当前正式发布版本序列。
+
+---
+
+<a id="license"></a>
 ## 🤝 贡献与许可 (License)
 
 本项目采用 **MIT License** 开源。
-欢迎提交 Issue 或 Pull Request 帮助改进 SplitGrid。
+欢迎通过 Issue 或 Pull Request 参与改进。
+
+- 当前主要支持 Windows 10/11 环境。
+- 开发与依赖管理默认使用 `uv`。
+- 提交问题时，建议附带运行环境、复现步骤和必要的示例数据说明。
 
 ---
 *Designed for High-Precision Array Annotation.*
