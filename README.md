@@ -1,4 +1,4 @@
-# SplitGrid v1.0.0 Release - Intelligent Array Visual Splitting System
+# SplitGrid - Intelligent Array Visual Splitting System
 
 <div align="center">
 
@@ -17,7 +17,7 @@
 
 ## 📖 项目简介 (Introduction)
 
-**SplitGrid v1.0.0 Release** 是一款专为高精度阵列标注设计的智能视觉分割工具。针对光伏面板、建筑窗户、货架商品等密集排列对象的标注场景，SplitGrid 从底层重构了核心算法与交互界面。
+**SplitGrid** 是一款专为高精度阵列标注设计的智能视觉分割工具。针对光伏面板、建筑窗户、货架商品等密集排列对象的标注场景，SplitGrid 从底层重构了核心算法与交互界面。
 
 版本 **1.0.0 Release / Fluent Edition** 采用 Windows 11 Fluent Design 风格界面，集成**波形投影分析**、**透视矫正**、**Sobel 定向梯度增强**以及**批量投票机制**，用于提升阵列类目标的标注与分割效率。
 
@@ -89,6 +89,22 @@ uv run python main.py
 # 兼容：在 pip / venv 环境中启动
 python main.py
 ```
+
+### 4. 快速体验与验证
+
+仓库随附一组可直接上手的示例数据：
+
+- `docs/example-data/example.jpg`：测试图像
+- `docs/example-data/example.json`：对应的 LabelMe 预标注文件
+
+示例数据已经放在独立目录 `docs/example-data/` 中，可以直接把该目录作为体验数据集导入，避免与 README 配图和演示素材混在一起。
+
+推荐验证流程：
+
+1. 启动应用并导入 `docs/example-data/` 目录。
+2. 点击已有的绿色多边形标注，切换到智能分割模式。
+3. 使用“立即推荐参数”观察网格预览，再按 `Enter` 应用结果。
+4. 使用 `Ctrl + S` 保存，确认生成的 JSON 已按同名文件规则写回。
 
 ---
 
