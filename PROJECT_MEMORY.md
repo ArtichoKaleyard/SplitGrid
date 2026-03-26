@@ -31,3 +31,11 @@
 - Action/Command: 将规则写入 `AGENTS.md`，要求未来正式版和预发布版统一使用语义化版本及其标准预发布后缀。
 - Verification: 当前项目约束已明确 `v1.0.0 Release` 为正式起点，历史 `2.0` / `3.0-alpha` 被归档为内部开发阶段命名。
 - Follow-up: 下次进入开发版时，直接使用 `1.0.1-dev` 或 `1.1.0-alpha.1` 等形式，不再创造脱离正式序列的独立大版本名。
+
+## 2026-03-25 - 分支职责约定
+- Context: 当前远端结构为 `dev` 领先于 `master`，且平台提示可无冲突合并。
+- Decision: `dev` 作为默认开发分支，日常开发与整理工作都先进入 `dev`；`master` 作为稳定发布分支，默认不直接手动开发，而是等待从 `dev` 合并。
+- Why: 这样可以保持 `master` 稳定，并让每次进入主分支的改动都具备完整主题和可审阅性。
+- Action/Command: 当前两笔提交先进入 `dev`，后续通过远端合并进入 `master`。
+- Verification: 远端已存在 `origin/dev` 与 `origin/master` 的明确分流状态，且 `dev` 可无冲突合并到 `master`。
+- Follow-up: 除紧急修复外，后续默认不要直接在 `master` 上做日常改动；若 `master` 发生热修复，需同步回补到 `dev`。
